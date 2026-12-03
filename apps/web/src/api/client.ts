@@ -21,6 +21,9 @@ export let api: Api = new Proxy({} as Api, {
   get: (_t, name) => (name === 'mapTile' ? () => null : () => Promise.reject(new Error('the data layer has not started'))),
 });
 let link: DataLink | undefined;
+let markReady!: () => void;
+/** Resolves once `startData` has chosen the engine or the mock: a caller that runs before it (the scene asks for the Earth's map as it is built) waits for it instead of failing. */
+export const dataReady = new Promise<void>((resolve) => { markReady = resolve; });
 
 /** How long the engine may take to start (it opens IndexedDB and reads every connector's cache before it answers). */
 const START_TIMEOUT_MS = 30_000;
@@ -167,6 +170,7 @@ export async function startData(): Promise<void> {
       const real = createWorkerApi(link);
       await withTimeout(real.health(), START_TIMEOUT_MS, 'the data worker'); // answers once the engine is built and its cache is read
       api = real;
+      markReady();
       useMinorPlanetStatus.getState().setAvailable(true);
       return startReal();
     } catch (err) {
@@ -176,4 +180,5 @@ export async function startData(): Promise<void> {
     }
   }
   startMock();
+  markReady();
 }

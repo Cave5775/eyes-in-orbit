@@ -9,9 +9,10 @@ export const TILE_PX = 512;
 /** the atlas is ATLAS x ATLAS tiles, laid over the base map; a view may need at most FOOTPRINT_TILES of them */
 export const ATLAS = 4;
 export const FOOTPRINT_TILES = 3;
-/** level 3 equals the base map's resolution, so detail starts at 4 */
-export const DETAIL_MIN_Z = 4;
+/** the finest level a tile may be asked at is 6 (0.61 km per pixel); the coarsest is the first one finer than the base map (`minDetailZ`) */
 export const DETAIL_MAX_Z = 6;
+/** the full base map: 8192 texels around the equator (40,075 km), what the Earth map is unless the preview or a GPU limit says otherwise */
+export const BASE_KM_PER_TEXEL = 40075.017 / 8192;
 
 const KM_PER_DEG = 111.195;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -26,6 +27,8 @@ export interface DetailView {
   /** height of the drawing buffer, pixels */
   viewportPx: number;
   aspect: number;
+  /** size of a texel of the base map as drawn at the equator, km (`SceneController.earthBaseMap`); the full 8192 px map when absent */
+  baseKmPerTexel?: number;
 }
 
 export interface DetailWindow {
@@ -101,10 +104,12 @@ export function kmPerScreenPx(v: Pick<DetailView, 'groundDistKm' | 'fovDeg' | 'v
  * enough that its footprint spans at most FOOTPRINT_TILES tiles each way (the rest of the ATLAS leaves room to pan before the
  * window moves). Null when the base map is already as sharp as the screen needs.
  *
- * Where the layer starts: the base map has 4.9 km per texel (level 3's resolution), so detail only helps once a screen pixel
- * is smaller than that, which is `kmPerScreenPx` < 4.9, i.e. a ground distance of 5.9 x the canvas height in px (about 5,000 km
- * at 850 px, 3,500 km at 600 px, 6,400 km at 1080 px). Farther out the footprint is wider than the atlas can cover at level 4
- * (45 degrees); the level then stays 4 and the window covers the middle of the view only: the soft edge of the blend
+ * Where the layer starts (the crossover): detail only helps once a screen pixel is smaller than a texel of the base map as drawn
+ * (`baseKmPerTexel`). The full map has 4.9 km per texel (level 3's resolution), so `kmPerScreenPx` < 4.9, i.e. a ground distance of
+ * 5.9 x the canvas height in px (about 5,000 km at 850 px, 3,500 km at 600 px, 6,400 km at 1080 px). While the 2048 px first-run
+ * preview is shown (19.6 km per texel), or when the GPU shrank the map, the crossover is that many times farther out and level 3
+ * tiles (4.9 km) already beat the base. Farther out than the footprint fits the atlas at the coarsest level (45 degrees at
+ * level 4); the level then stays there and the window covers the middle of the view only: the soft edge of the blend
  * (`uDetailBox`) hands over to the base map, which is nearly as sharp there (one tile pixel is at most 2 base texels), so no seam
  * shows. Closer in, the footprint rule picks the level, so the whole view is covered.
  */
@@ -113,9 +118,17 @@ export function detailLevel(v: DetailView): number | null {
   const zRes = Math.ceil(Math.log2((KM_PER_DEG * 180) / (TILE_PX * Math.max(km, 1e-6))));
   const spanDeg = viewSpanDeg(v);
   const zFit = Math.floor(Math.log2(180 / (spanDeg / FOOTPRINT_TILES)));
-  const wanted = Math.min(zRes, DETAIL_MAX_Z);
-  if (wanted < DETAIL_MIN_Z) return null;
-  return Math.max(DETAIL_MIN_Z, Math.min(wanted, zFit));
+  const base = v.baseKmPerTexel ?? BASE_KM_PER_TEXEL;
+  if (km >= base) return null; // the base map is at least as sharp as the screen
+  const minZ = minDetailZ(base);
+  const wanted = Math.min(Math.max(zRes, minZ), DETAIL_MAX_Z);
+  return Math.max(minZ, Math.min(wanted, zFit));
+}
+
+/** The coarsest tile level whose pixels are finer than a texel of the base map (level 3 = 4.9 km: 3 for the preview, 4 for the full map). */
+export function minDetailZ(baseKmPerTexel: number): number {
+  for (let z = GIBS_MIN_Z; z < DETAIL_MAX_Z; z++) if ((KM_PER_DEG * 180) / (TILE_PX * 2 ** z) < baseKmPerTexel * 0.99) return z;
+  return DETAIL_MAX_Z;
 }
 
 /** Tile window of level z centred as well as the grid allows on the looked-at point. */

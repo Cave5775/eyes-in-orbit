@@ -29,7 +29,7 @@ const sphereOf = (scene: THREE.Scene, radius: number) =>
   scene.children.find((o) => (o as THREE.Mesh).isMesh && (o as THREE.Mesh).geometry.type === 'SphereGeometry' && Math.abs(((o as THREE.Mesh).geometry as THREE.SphereGeometry).parameters.radius - radius) < 1e-6) as THREE.Mesh;
 
 describe('a surface point is on the drawn mesh (the sphere the scene draws for the Moon, Mars and Titan)', () => {
-  // the Moon layer starts a TextureLoader for moon.jpg: an element that never loads is enough (there is no DOM in the test)
+  // the Moon layer asks its loader for the Moon map and a texture loader that never answers is enough (there is no DOM in the test)
   const g = globalThis as { document?: unknown };
   beforeAll(() => {
     g.document = { createElementNS: () => ({ addEventListener() {}, removeEventListener() {}, set src(_v: string) {} }) };

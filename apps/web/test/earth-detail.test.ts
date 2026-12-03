@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ATLAS, DETAIL_MAX_Z, FEATHER_NARROW, FEATHER_WIDE, detailFeather, viewSpanDeg, gibsBbox, gibsTileUrl, isGibsTile, TILE_PX, detailLevel, kmPerScreenPx, nextWindow, tileDeg, uOfLon, vOfLat, windowBox, windowFor, windowTiles,
+  ATLAS, BASE_KM_PER_TEXEL, DETAIL_MAX_Z, FEATHER_NARROW, minDetailZ, FEATHER_WIDE, detailFeather, viewSpanDeg, gibsBbox, gibsTileUrl, isGibsTile, TILE_PX, detailLevel, kmPerScreenPx, nextWindow, tileDeg, uOfLon, vOfLat, windowBox, windowFor, windowTiles,
   type DetailView,
 } from '../src/lib/earth-detail';
 
@@ -184,5 +184,47 @@ describe('window identity near the grid edge', () => {
     const e = nextWindow(null, 5, 20, 179.9);
     expect(e.tx).toBe(2 ** 6 - ATLAS); // clamped at the date line
     expect(nextWindow(e, 5, 20, 179.95)).toBe(e);
+  });
+});
+
+describe('crossover from the live base map', () => {
+  const farthest = (over: Partial<DetailView>) => {
+    let d = 100;
+    while (detailLevel(view(d + 50, over)) !== null) d += 50;
+    return d;
+  };
+
+  it('is the full 8192 px map unless told otherwise', () => {
+    expect(BASE_KM_PER_TEXEL).toBeCloseTo(4.892, 3);
+    expect(detailLevel(view(4000))).toBe(detailLevel(view(4000, { baseKmPerTexel: BASE_KM_PER_TEXEL })));
+    expect(minDetailZ(BASE_KM_PER_TEXEL)).toBe(4); // level 3 is the same resolution: no gain
+  });
+
+  it('engages farther out while the 2048 px preview (19.6 km per texel) is shown, with level 3 tiles', () => {
+    const preview = { baseKmPerTexel: 40075.017 / 2048 };
+    expect(minDetailZ(preview.baseKmPerTexel)).toBe(3);
+    expect(detailLevel(view(12000, preview))).toBe(3); // 12.4 km per screen pixel: the preview is blurrier than that
+    expect(detailLevel(view(12000))).toBeNull(); // the full map is already sharper than the screen
+    expect(farthest(preview)).toBeGreaterThan(3.5 * farthest({}));
+    expect(farthest(preview)).toBeLessThan(4.5 * farthest({}));
+  });
+
+  it('follows a map the GPU shrank to 4096 px (9.8 km per texel)', () => {
+    const small = { baseKmPerTexel: 40075.017 / 4096 };
+    expect(farthest(small)).toBeGreaterThan(1.8 * farthest({}));
+    expect(detailLevel(view(8000, small))).toBe(3);
+  });
+
+  it('never asks for tiles coarser than the finest the base map lacks, nor finer than level 6', () => {
+    for (const base of [40075.017 / 16384, 4.89, 9.8, 19.6, 80]) {
+      const m = minDetailZ(base);
+      expect(m).toBeGreaterThanOrEqual(3);
+      expect(m).toBeLessThanOrEqual(DETAIL_MAX_Z);
+      for (const d of [20, 300, 1500, 5000, 15000]) {
+        const z = detailLevel(view(d, { baseKmPerTexel: base }));
+        if (z !== null) expect(z).toBeGreaterThanOrEqual(m);
+        if (z !== null) expect(z).toBeLessThanOrEqual(DETAIL_MAX_Z);
+      }
+    }
   });
 });

@@ -168,6 +168,31 @@ describe('minor planets are opt-in', () => {
     return harness({ fetch: fetchMock, minOrbits: 10, connectors: ({ withLock }) => [createMinorPlanets({ withLock, fetch: fetchMock, minOrbits: 10 })] });
   };
 
+  it('serves a body map as a handed-over buffer, streamed once and then from the store; a body without a map is null', async () => {
+    const jpeg = new Uint8Array(200_000).fill(3);
+    jpeg.set([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 4, 0, 4, 0, 3], 0); // 1024 x 1024 is narrow for the Earth but the Moon wants 1000
+    const urls: string[] = [];
+    const h = harness({ fetch: (async (u: RequestInfo | URL) => { urls.push(String(u)); return new Response(jpeg, { status: 200 }); }) as typeof fetch });
+    await h.service.ready;
+    expect(RPC_METHODS).toContain('bodyTexture');
+    expect(await h.rpc('bodyTexture', 'SATURN')).toBeNull();
+    const a: ArrayBuffer = await h.rpc('bodyTexture', 'MOON');
+    expect(new Uint8Array(a).length).toBe(200_000);
+    expect(h.posted.at(-1)!.transfer).toEqual([a]); // zero-copy hand-over
+    expect(urls).toEqual(['https://threejs.org/examples/textures/planets/moon_1024.jpg']);
+    expect((await h.kv.blobInfo('texture:v1:MOON'))?.bytes).toBe(200_000);
+    expect(new Uint8Array(await h.rpc('bodyTexture', 'MOON')).length).toBe(200_000);
+    expect(urls).toHaveLength(1);
+    // two calls at once: each answer owns its buffer (the first transfer must not detach the second's)
+    const [x, y]: ArrayBuffer[] = await Promise.all([h.rpc('bodyTexture', 'MOON'), h.rpc('bodyTexture', 'MOON')]);
+    expect(x).not.toBe(y);
+    const sent = h.posted.filter((p) => p.msg.kind === 'result' && p.transfer?.length).slice(-2);
+    expect(sent).toHaveLength(2);
+    expect(sent[0].transfer![0]).not.toBe(sent[1].transfer![0]);
+    for (const p of sent) expect((p.msg as { value: unknown }).value).toBe(p.transfer![0]);
+    await h.service.stop();
+  });
+
   it('downloads nothing at startup, only when asked; chunks are handed over as buffers', async () => {
     const log: string[] = [];
     const h = harnessMp(mpFetch(log));

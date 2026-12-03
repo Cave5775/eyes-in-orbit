@@ -5,7 +5,6 @@ data/backoff-log.jsonl*
 data/imagery/
 data/trajectories/*.local.*
 .env
-apps/web/public/textures/*.jpg
 npmOutput.txt
 *.log
 .claude/

@@ -78,6 +78,12 @@ export interface Api {
   minorPlanetChunk(k: number): Promise<Uint8Array>;
   /** One close-up image tile (NASA GIBS Earth, MMGIS Mars), from the engine's blob store or downloaded once and kept there; the bytes are handed over. Rejects for a tile that is not one of the known layers or cannot be had. */
   tile(ref: TileRef): Promise<TileData>;
+  /**
+   * The JPEG bytes of a body's surface map (registry id: `EARTH`, `MOON`, `MARS`, ...), streamed from its source the first time and then
+   * served from the browser's store (engine/textures.ts); handed over, not copied. With `preview`: only a small stand-in (the Earth's 2048 px, not stored), and only while the real map is not stored yet. Null when the body has no map or it cannot be had
+   * (offline, a failed or limited request): the body keeps its procedural look.
+   */
+  bodyTexture(bodyId: string, preview?: boolean): Promise<ArrayBuffer | null>;
   /** The download state (see `MinorPlanetStatus`); changes are also pushed as `minorPlanets` stream messages. */
   minorPlanetsStatus(): Promise<MinorPlanetStatus>;
   /** Download (or, with `force`, refresh) the MPCORB orbits; fresh stored data is left alone. Resolves with the final state when it ends. */
