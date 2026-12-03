@@ -168,6 +168,31 @@ describe('minor planets are opt-in', () => {
     return harness({ fetch: fetchMock, minOrbits: 10, connectors: ({ withLock }) => [createMinorPlanets({ withLock, fetch: fetchMock, minOrbits: 10 })] });
   };
 
+  it('serves a body map as a handed-over buffer, streamed once and then from the store; a body without a map is null', async () => {
+    const jpeg = new Uint8Array(200_000).fill(3);
+    jpeg.set([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 4, 0, 4, 0, 3], 0); // 1024 x 1024 is narrow for the Earth but the Moon wants 1000
+    const urls: string[] = [];
+    const h = harness({ fetch: (async (u: RequestInfo | URL) => { urls.push(String(u)); return new Response(jpeg, { status: 200 }); }) as typeof fetch });
+    await h.service.ready;
+    expect(RPC_METHODS).toContain('bodyTexture');
+    expect(await h.rpc('bodyTexture', 'SATURN')).toBeNull();
+    const a: ArrayBuffer = await h.rpc('bodyTexture', 'MOON');
+    expect(new Uint8Array(a).length).toBe(200_000);
+    expect(h.posted.at(-1)!.transfer).toEqual([a]); // zero-copy hand-over
+    expect(urls).toEqual(['https://threejs.org/examples/textures/planets/moon_1024.jpg']);
+    expect((await h.kv.blobInfo('texture:v1:MOON'))?.bytes).toBe(200_000);
+    expect(new Uint8Array(await h.rpc('bodyTexture', 'MOON')).length).toBe(200_000);
+    expect(urls).toHaveLength(1);
+    // two calls at once: each answer owns its buffer (the first transfer must not detach the second's)
+    const [x, y]: ArrayBuffer[] = await Promise.all([h.rpc('bodyTexture', 'MOON'), h.rpc('bodyTexture', 'MOON')]);
+    expect(x).not.toBe(y);
+    const sent = h.posted.filter((p) => p.msg.kind === 'result' && p.transfer?.length).slice(-2);
+    expect(sent).toHaveLength(2);
+    expect(sent[0].transfer![0]).not.toBe(sent[1].transfer![0]);
+    for (const p of sent) expect((p.msg as { value: unknown }).value).toBe(p.transfer![0]);
+    await h.service.stop();
+  });
+
   it('downloads nothing at startup, only when asked; chunks are handed over as buffers', async () => {
     const log: string[] = [];
     const h = harnessMp(mpFetch(log));
@@ -302,6 +327,29 @@ describe('minor-planet toggle off and on again', () => {
     expect(await first).toEqual({ state: 'none' });
     expect(second).toMatchObject({ state: 'ready', count: 20 });
     expect(gets).toBe(2);
+    await h.service.stop();
+  });
+});
+
+describe('close-up tiles', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-03T12:00:00Z')); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('answers a tile from the store after one download, hands the bytes over and refuses an unknown tile', async () => {
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6]);
+    const get = vi.fn<typeof fetch>(async (url) => (String(url).includes('gibs.earthdata') ? new Response(jpeg, { status: 200 }) : new Response('{}', { status: 200 })));
+    const h = harness({ fetch: get });
+    await h.service.ready;
+    const ref = { kind: 'gibs', z: 4, x: 17, y: 4 };
+    const first = await h.rpc('tile', ref);
+    expect(first.type).toBe('image/jpeg');
+    expect(Array.from(first.bytes)).toEqual(Array.from(jpeg));
+    expect(h.posted.at(-1)!.transfer).toEqual([first.bytes.buffer]); // handed over, not copied
+    const tileCalls = () => get.mock.calls.filter(([u]) => String(u).includes('gibs.earthdata')).length;
+    expect(tileCalls()).toBe(1);
+    await h.rpc('tile', ref); // from the blob store
+    expect(tileCalls()).toBe(1);
+    await expect(h.rpc('tile', { kind: 'gibs', z: 1, x: 0, y: 0 })).rejects.toThrow(/not a tile/);
     await h.service.stop();
   });
 });

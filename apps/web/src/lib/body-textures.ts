@@ -1,8 +1,9 @@
 /**
- * Surface maps of the bodies other than the Earth and the Moon: which registry body uses which downloaded file
- * (`npm run assets`, scripts/fetch-assets.mjs, git-ignored, /textures/<file>), when the file is loaded, and how a longitude
- * lands on the map. A body without a file keeps its tinted / banded procedural look (lib/body-style.ts); a missing file
- * changes nothing.
+ * Surface maps of the bodies other than the Earth and the Moon: which registry bodies have one, when the scene asks for it and how a
+ * longitude lands on the map. The map itself is streamed by the data engine on first use and kept in the browser's store
+ * (engine/textures.ts holds the source, size and licence of each, keyed by the same registry id; the Api's `bodyTexture` serves the
+ * bytes). A body without a map, or whose map cannot be had (offline, a failed request), keeps its tinted / banded procedural look
+ * (lib/body-style.ts) and asks again later (`mapRetryDelayMs`).
  *
  * Every map here is simple cylindrical (equirectangular), north up, covering 360 deg of longitude and 180 deg of latitude, with the
  * IAU prime meridian (the registry rotation's x axis, packages/core/src/bodies.ts) at the centre column and east to the right,
@@ -27,10 +28,8 @@ export type MapLayout =
   | 'centred-west';
 
 export interface BodyTexture {
-  /** file in apps/web/public/textures */
-  file: string;
   layout: MapLayout;
-  /** loaded at once when the body is built (Mars, as before) instead of when its disc is `loadPx` px wide */
+  /** asked for at once when the body is built (Mars, as before) instead of when its disc is `MAP_LOAD_PX` px wide */
   eager?: boolean;
   /** one line for the README credits and docs */
   credit: string;
@@ -49,29 +48,38 @@ export function mapWanted(discPx: number, selected: boolean, wasLoaded: boolean,
   return selected || meshWanted(discPx, loadPx, wasLoaded);
 }
 
+/**
+ * How long the scene waits before it asks again for a map that could not be had: 2 min after the first failure, doubling up to 30 min
+ * (`failures` counts the failures so far, at least 1). The engine has its own limiter and a 10 min guard per body; this only stops the
+ * scene from asking every frame.
+ */
+export function mapRetryDelayMs(failures: number): number {
+  return Math.min(30 * 60_000, 2 * 60_000 * 2 ** Math.max(0, failures - 1));
+}
+
 const USGS = 'USGS Astrogeology planetary WMS';
 
-/** Registry id to map. The sources, licences and layers are in scripts/fetch-assets.mjs and docs/models.md. */
+/** Registry id to map. The sources, licences and layers are in engine/textures.ts and docs/models.md. */
 export const BODY_TEXTURES: Readonly<Record<string, BodyTexture>> = {
-  MARS: { file: 'mars.jpg', layout: 'centred-east', eager: true, credit: `${USGS} (Viking MDIM 2.1)` },
-  MERCURY: { file: 'mercury.jpg', layout: 'centred-east', credit: `${USGS} (MESSENGER MDIS global mosaic)` },
-  VENUS: { file: 'venus.jpg', layout: 'centred-east', credit: `${USGS} (Magellan colourised global mosaic)` },
-  JUPITER: { file: 'jupiter.jpg', layout: 'centred-east', credit: 'NASA/JPL/Space Science Institute (Cassini cylindrical map PIA07782)' },
-  IO: { file: 'io.jpg', layout: 'centred-east', credit: `${USGS} (Galileo/Voyager)` },
-  EUROPA: { file: 'europa.jpg', layout: 'centred-east', credit: `${USGS} (Galileo/Voyager)` },
-  GANYMEDE: { file: 'ganymede.jpg', layout: 'centred-east', credit: `${USGS} (Galileo/Voyager)` },
-  CALLISTO: { file: 'callisto.jpg', layout: 'centred-east', credit: `${USGS} (Galileo/Voyager)` },
-  MIMAS: { file: 'mimas.jpg', layout: 'centred-east', credit: `${USGS} (Cassini)` },
-  ENCELADUS: { file: 'enceladus.jpg', layout: 'centred-east', credit: `${USGS} (Cassini)` },
-  TETHYS: { file: 'tethys.jpg', layout: 'centred-east', credit: `${USGS} (Cassini)` },
-  DIONE: { file: 'dione.jpg', layout: 'centred-east', credit: `${USGS} (Cassini/Voyager)` },
-  RHEA: { file: 'rhea.jpg', layout: 'centred-east', credit: `${USGS} (Cassini/Voyager)` },
-  TITAN: { file: 'titan.jpg', layout: 'centred-east', credit: `${USGS} (Cassini ISS)` },
-  IAPETUS: { file: 'iapetus.jpg', layout: 'centred-east', credit: `${USGS} (Cassini/Voyager)` },
-  TRITON: { file: 'triton.jpg', layout: 'centred-east', credit: `${USGS} (Voyager 2)` },
-  CERES: { file: 'ceres.jpg', layout: 'centred-east', credit: `${USGS} (Dawn Framing Camera global mosaic)` },
-  PLUTO: { file: 'pluto.jpg', layout: 'centred-east', credit: `${USGS} (New Horizons)` },
-  CHARON: { file: 'charon.jpg', layout: 'centred-east', credit: `${USGS} (New Horizons)` },
+  MARS: { layout: 'centred-east', eager: true, credit: `${USGS} (Viking MDIM 2.1)` },
+  MERCURY: { layout: 'centred-east', credit: `${USGS} (MESSENGER MDIS global mosaic)` },
+  VENUS: { layout: 'centred-east', credit: `${USGS} (Magellan colourised global mosaic)` },
+  JUPITER: { layout: 'centred-east', credit: 'NASA/JPL/Space Science Institute (Cassini cylindrical map PIA07782)' },
+  IO: { layout: 'centred-east', credit: `${USGS} (Galileo/Voyager)` },
+  EUROPA: { layout: 'centred-east', credit: `${USGS} (Galileo/Voyager)` },
+  GANYMEDE: { layout: 'centred-east', credit: `${USGS} (Galileo/Voyager)` },
+  CALLISTO: { layout: 'centred-east', credit: `${USGS} (Galileo/Voyager)` },
+  MIMAS: { layout: 'centred-east', credit: `${USGS} (Cassini)` },
+  ENCELADUS: { layout: 'centred-east', credit: `${USGS} (Cassini)` },
+  TETHYS: { layout: 'centred-east', credit: `${USGS} (Cassini)` },
+  DIONE: { layout: 'centred-east', credit: `${USGS} (Cassini/Voyager)` },
+  RHEA: { layout: 'centred-east', credit: `${USGS} (Cassini/Voyager)` },
+  TITAN: { layout: 'centred-east', credit: `${USGS} (Cassini ISS)` },
+  IAPETUS: { layout: 'centred-east', credit: `${USGS} (Cassini/Voyager)` },
+  TRITON: { layout: 'centred-east', credit: `${USGS} (Voyager 2)` },
+  CERES: { layout: 'centred-east', credit: `${USGS} (Dawn Framing Camera global mosaic)` },
+  PLUTO: { layout: 'centred-east', credit: `${USGS} (New Horizons)` },
+  CHARON: { layout: 'centred-east', credit: `${USGS} (New Horizons)` },
 };
 
 /** Texture column u (0..1, left to right) of an east longitude in degrees, for a map in `layout`. */

@@ -102,11 +102,13 @@ export const LIMITS: Record<string, SourceLimit> = {
     minSpacingMs: 1000, perMinute: 10, perHour: 200,
     blockOn: { 429: 5 * MIN },
   },
-  // 4 at a time is the ImageryCache queue; the rate is 5 per second
+  // the close-up Earth tiles (engine/tiles.ts, 4 at a time): the rate is 5 per second; a tile is downloaded once per 30 days (blob store)
   gibs: {
     label: 'NASA GIBS imagery', policy: 'unpublished',
-    minSpacingMs: 200, perHour: 1000, maxWaitMs: 1000,
+    minSpacingMs: 200, perHour: 1000, maxWaitMs: 5000,
     blockOn: { 429: 15 * MIN, 503: 15 * MIN },
+    // a network failure or a 5xx pauses all tiles for 15 s, doubling to 10 min, so a page that keeps asking cannot use up the hourly cap on a host that is down
+    backoff: { baseMs: 15_000, maxMs: 10 * MIN, statuses: [500, 502, 503, 504] },
   },
   // MAST archive queries for the Sky view's image card (engine/archive.ts): on demand only, cached 6 h per body
   mast: {
@@ -121,7 +123,14 @@ export const LIMITS: Record<string, SourceLimit> = {
     blockOn: { 403: 6 * HOUR, 429: 3 * HOUR },
     backoff: { baseMs: 30 * MIN, maxMs: 12 * HOUR },
   },
-  // (the MMGIS map tiles are images the browser loads itself: no request of the engine, so no limit here)
+  // NASA MMGIS map tiles (engine/tiles.ts): small PNGs from the same S3 + CloudFront host, kept in the blob store; 4 at a time. They are direct, not relayed like the waypoint files above (the relay's allow-list has no tile path)
+  'mmgis-tiles': {
+    label: 'NASA MMGIS map tiles', policy: 'unpublished (NASA public data, https://github.com/NASA-AMMOS/MMGIS)',
+    minSpacingMs: 100, perHour: 3000, maxWaitMs: 5000,
+    // 403 is not a block here: this S3 host answers 403 for a tile the mosaic has no file for (engine/tiles.ts remembers that tile as a miss)
+    blockOn: { 429: HOUR, 503: 15 * MIN },
+    backoff: { baseMs: 15_000, maxMs: 10 * MIN, statuses: [500, 502, 503, 504] },
+  },
   // Minor Planet Center MPCORB (engine/connectors/minor-planets.ts): one ~70 MB gz download a month (cache TTL 30 days, a HEAD
   // on Last-Modified decides whether it is needed), so 2 attempts an hour is far more than needed; 403/429/503 block for hours, failures back off from 1 h to 12 h
   mpcorb: {
@@ -135,6 +144,39 @@ export const LIMITS: Record<string, SourceLimit> = {
     label: 'Minor Planet Center MPCORB (HEAD)', policy: 'unpublished',
     minSpacingMs: 5000, perHour: 4, perDay: 12, maxWaitMs: 0,
     blockOn: { 403: 6 * HOUR, 429: 6 * HOUR, 503: 3 * HOUR },
+  },
+  // Body surface maps (engine/textures.ts): one GetMap per body, once (cached 180 days), so a few requests a session. None of these hosts publishes a rate
+  // limit: the spacings and the hourly caps below (60 / 20 / 10 / 10) are this app's own politeness choices, sized to the ~20 maps a user can ask for in one
+  // session and to the retries (a failed body is not asked again for 10 min, the scene backs off 2 to 30 min). Backoff counts only network errors and 429/503
+  // answers: one body's 500 (a bad layer on the CGI) fails that body, it does not block the other maps of the source. Each host answers
+  // Access-Control-Allow-Origin: *; a failure backs off exponentially (not flagged opaque: these hosts are not known to block without CORS headers).
+  // https://planetarymaps.usgs.gov/ : USGS Astrogeology WMS, no stated limit and no access constraints (US government work); it is a CGI that renders each map on demand, so spaced out
+  'usgs-maps': {
+    label: 'USGS Astrogeology maps', policy: 'unpublished (https://astrogeology.usgs.gov/: free, credit USGS Astrogeology)',
+    minSpacingMs: 1500, perHour: 60,
+    blockOn: { 429: 15 * MIN, 503: 15 * MIN },
+    backoff: { baseMs: MIN, maxMs: 30 * MIN, statuses: [429, 503] },
+  },
+  // https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy and https://wikitech.wikimedia.org/wiki/Robot_policy : upload.wikimedia.org serves static files through a CDN; a browser sends its own User-Agent
+  'wikimedia-upload': {
+    label: 'Wikimedia Commons files', policy: 'https://wikitech.wikimedia.org/wiki/Robot_policy',
+    minSpacingMs: 1500, perHour: 20,
+    blockOn: { 429: 5 * MIN },
+    backoff: { baseMs: MIN, maxMs: 30 * MIN, statuses: [429, 503] },
+  },
+  // three.js example images on threejs.org (static files); the site states no limit
+  threejs: {
+    label: 'three.js example textures', policy: 'unpublished (static files, https://threejs.org/)',
+    minSpacingMs: 2000, perHour: 10,
+    blockOn: { 429: 15 * MIN },
+    backoff: { baseMs: MIN, maxMs: 30 * MIN, statuses: [429, 503] },
+  },
+  // the Earth's base map: one 8192 x 4096 GetMap (about 3 MB) from the GIBS WMS, cached 180 days; its own source so the tile limits of 'gibs' are not used up by it
+  'gibs-basemap': {
+    label: 'NASA GIBS Earth base map', policy: 'unpublished (https://nasa-gibs.github.io/gibs-api-docs/, same service as gibs)',
+    minSpacingMs: 1500, perHour: 10, maxWaitMs: 60_000,
+    blockOn: { 429: 15 * MIN, 503: 15 * MIN },
+    backoff: { baseMs: MIN, maxMs: 30 * MIN, statuses: [429, 503] },
   },
   other: { label: 'Other hosts', policy: 'unpublished', minSpacingMs: 1000, perHour: 120 },
 };
@@ -156,6 +198,9 @@ export function sourceForUrl(url: string): string {
   if (is('wikipedia.org') || is('wikidata.org')) return 'wikimedia';
   if (is('esoc.esa.int')) return 'discos';
   if (is('gibs.earthdata.nasa.gov')) return 'gibs';
+  if (is('planetarymaps.usgs.gov')) return 'usgs-maps';
+  if (is('upload.wikimedia.org') || is('commons.wikimedia.org')) return 'wikimedia-upload';
+  if (is('threejs.org')) return 'threejs';
   if (is('mast.stsci.edu')) return 'mast';
   if (is('mars.nasa.gov')) return 'mmgis';
   if (is('minorplanetcenter.net') || is('minorplanetcenter.org')) return 'mpcorb';

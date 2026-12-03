@@ -20,6 +20,8 @@ export function createWorkerApi(link: DataLink): Api {
     mapTile: (layer, z, x, y) => mmgisTileUrlFor(layer, z, x, y),
     minorPlanetIndex: () => link.call('minorPlanetIndex').catch(() => null),
     minorPlanetChunk: (k) => link.call('minorPlanetChunk', k),
+    tile: (ref) => link.call('tile', ref),
+    bodyTexture: (bodyId, preview) => link.call('bodyTexture', bodyId, preview).catch(() => null),
     minorPlanetsStatus: () => link.call('minorPlanetsStatus'),
     minorPlanetsDownload: (opts) => link.call('minorPlanetsDownload', opts),
     minorPlanetsCancel: () => link.call('minorPlanetsCancel'),
