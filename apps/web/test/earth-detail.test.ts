@@ -110,6 +110,17 @@ describe('GIBS tile address', () => {
       SRS: 'EPSG:4326', WIDTH: '512', HEIGHT: '512', BBOX: '-123.75,45,-112.5,56.25',
     });
   });
+  it('puts a known place inside its window tile and its request box (Naples, checked against the live service: 200 image/jpeg)', () => {
+    const [lat, lon] = [40.85, 14.27];
+    const w = windowFor(4, lat, lon);
+    const t = windowTiles(w).find((x) => {
+      const [west, south, east, north] = gibsBbox(x);
+      return lon >= west && lon < east && lat >= south && lat < north;
+    });
+    expect(t).toBeDefined();
+    expect(gibsBbox(t!)).toEqual([11.25, 33.75, 22.5, 45]); // lon,lat order (WMS 1.1.1 EPSG:4326), west first
+    expect(new URL(gibsTileUrl(t!)).searchParams.get('BBOX')).toBe('11.25,33.75,22.5,45');
+  });
   it('knows which tiles exist', () => {
     expect(isGibsTile(3, 15, 7)).toBe(true);
     expect(isGibsTile(3, 16, 7)).toBe(false);
