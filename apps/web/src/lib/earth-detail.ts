@@ -66,6 +66,31 @@ export function gibsTileUrl(id: { z: number; x: number; y: number }): string {
 
 export const tileDeg = (z: number): number => 180 / 2 ** z;
 
+/** The larger side, in degrees, of the ground the view shows (with a 25 % margin), at the looked-at latitude. */
+export function viewSpanDeg(v: Pick<DetailView, 'latDeg' | 'groundDistKm' | 'fovDeg' | 'aspect'>): number {
+  const halfKm = v.groundDistKm * Math.tan((v.fovDeg * Math.PI) / 360) * Math.max(1, v.aspect) * 1.25;
+  const halfLatDeg = halfKm / KM_PER_DEG;
+  const halfLonDeg = halfKm / (KM_PER_DEG * Math.max(0.2, Math.cos((v.latDeg * Math.PI) / 180)));
+  return 2 * Math.max(halfLatDeg, halfLonDeg);
+}
+
+/** The hand-over from the detail window to the base map, as a share of the window's width (the shader's `uDetailFeather`). */
+export const FEATHER_NARROW = 0.04;
+export const FEATHER_WIDE = 0.3;
+
+/**
+ * How soft the window's edge is. While the window covers the view with room to spare (the view spans at most FOOTPRINT_TILES of its
+ * ATLAS tiles) the edge is off screen or nearly so and a narrow blend is enough. Farther out, where the window is only the middle of
+ * the view, its rectangle is on screen: the blend then widens with how much of the view the window misses, up to the outer 30 % of
+ * the window on each side, so no rectangle shows against the base map.
+ */
+export function detailFeather(z: number, v: Pick<DetailView, 'latDeg' | 'groundDistKm' | 'fovDeg' | 'aspect'>): number {
+  const need = viewSpanDeg(v) / (ATLAS * tileDeg(z)); // 1: the view is as wide as the window
+  const covered = FOOTPRINT_TILES / ATLAS; // up to this share the window holds the whole view
+  if (need <= covered) return FEATHER_NARROW;
+  return Math.min(FEATHER_WIDE, FEATHER_NARROW + (need - covered) * (FEATHER_WIDE - FEATHER_NARROW) / (1 - covered));
+}
+
 /** Ground size of one screen pixel at the looked-at point, km. */
 export function kmPerScreenPx(v: Pick<DetailView, 'groundDistKm' | 'fovDeg' | 'viewportPx'>): number {
   return (2 * v.groundDistKm * Math.tan((v.fovDeg * Math.PI) / 360)) / Math.max(1, v.viewportPx);
@@ -86,10 +111,7 @@ export function kmPerScreenPx(v: Pick<DetailView, 'groundDistKm' | 'fovDeg' | 'v
 export function detailLevel(v: DetailView): number | null {
   const km = kmPerScreenPx(v);
   const zRes = Math.ceil(Math.log2((KM_PER_DEG * 180) / (TILE_PX * Math.max(km, 1e-6))));
-  const halfKm = v.groundDistKm * Math.tan((v.fovDeg * Math.PI) / 360) * Math.max(1, v.aspect) * 1.25;
-  const halfLatDeg = halfKm / KM_PER_DEG;
-  const halfLonDeg = halfKm / (KM_PER_DEG * Math.max(0.2, Math.cos((v.latDeg * Math.PI) / 180)));
-  const spanDeg = 2 * Math.max(halfLatDeg, halfLonDeg);
+  const spanDeg = viewSpanDeg(v);
   const zFit = Math.floor(Math.log2(180 / (spanDeg / FOOTPRINT_TILES)));
   const wanted = Math.min(zRes, DETAIL_MAX_Z);
   if (wanted < DETAIL_MIN_Z) return null;
@@ -110,7 +132,8 @@ export function windowFor(z: number, latDeg: number, lonDeg: number): DetailWind
 /**
  * Keep the current window while the looked-at point stays within half a tile of its centre (that leaves at least
  * FOOTPRINT_TILES / 2 tiles on every side, which is what the level choice assumes) and the level is unchanged, so a small
- * pan does not rebuild the atlas; otherwise a freshly centred one.
+ * pan does not rebuild the atlas; otherwise a freshly centred one. The grid does not wrap: a window is clamped at the poles and at
+ * the date line (longitude +-180), so a view across the date line sees detail on one side only (the base map shows on the other).
  */
 export function nextWindow(current: DetailWindow | null, z: number, latDeg: number, lonDeg: number): DetailWindow {
   if (current && current.z === z) {
@@ -118,7 +141,9 @@ export function nextWindow(current: DetailWindow | null, z: number, latDeg: numb
     const fx = (lonDeg + 180) / s - current.tx, fy = (90 - latDeg) / s - current.ty;
     if (Math.abs(fx - ATLAS / 2) <= 0.5 && Math.abs(fy - ATLAS / 2) <= 0.5) return current;
   }
-  return windowFor(z, latDeg, lonDeg);
+  const w = windowFor(z, latDeg, lonDeg);
+  // the same window again (the grid edge clamps it near the poles and the date line): the same object, so nothing is redrawn
+  return current && current.z === w.z && current.tx === w.tx && current.ty === w.ty ? current : w;
 }
 
 /** The window's rectangle in the base map's texture coordinates: [u0, v0, u1, v1] with v = 0 at the south pole. */

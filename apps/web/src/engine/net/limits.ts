@@ -105,8 +105,10 @@ export const LIMITS: Record<string, SourceLimit> = {
   // the close-up Earth tiles (engine/tiles.ts, 4 at a time): the rate is 5 per second; a tile is downloaded once per 30 days (blob store)
   gibs: {
     label: 'NASA GIBS imagery', policy: 'unpublished',
-    minSpacingMs: 200, perHour: 1000, maxWaitMs: 1000,
+    minSpacingMs: 200, perHour: 1000, maxWaitMs: 5000,
     blockOn: { 429: 15 * MIN, 503: 15 * MIN },
+    // a network failure or a 5xx pauses all tiles for 15 s, doubling to 10 min, so a page that keeps asking cannot use up the hourly cap on a host that is down
+    backoff: { baseMs: 15_000, maxMs: 10 * MIN, statuses: [500, 502, 503, 504] },
   },
   // MAST archive queries for the Sky view's image card (engine/archive.ts): on demand only, cached 6 h per body
   mast: {
@@ -124,8 +126,10 @@ export const LIMITS: Record<string, SourceLimit> = {
   // NASA MMGIS map tiles (engine/tiles.ts): small PNGs from the same S3 + CloudFront host, kept in the blob store; 4 at a time. They are direct, not relayed like the waypoint files above (the relay's allow-list has no tile path)
   'mmgis-tiles': {
     label: 'NASA MMGIS map tiles', policy: 'unpublished (NASA public data, https://github.com/NASA-AMMOS/MMGIS)',
-    minSpacingMs: 100, perHour: 3000, maxWaitMs: 1000,
-    blockOn: { 403: HOUR, 429: HOUR, 503: 15 * MIN },
+    minSpacingMs: 100, perHour: 3000, maxWaitMs: 5000,
+    // 403 is not a block here: this S3 host answers 403 for a tile the mosaic has no file for (engine/tiles.ts remembers that tile as a miss)
+    blockOn: { 429: HOUR, 503: 15 * MIN },
+    backoff: { baseMs: 15_000, maxMs: 10 * MIN, statuses: [500, 502, 503, 504] },
   },
   // Minor Planet Center MPCORB (engine/connectors/minor-planets.ts): one ~70 MB gz download a month (cache TTL 30 days, a HEAD
   // on Last-Modified decides whether it is needed), so 2 attempts an hour is far more than needed; 403/429/503 block for hours, failures back off from 1 h to 12 h

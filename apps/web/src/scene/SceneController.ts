@@ -666,6 +666,7 @@ export class SceneController {
     this.lastDetailAt = wall;
     this.detail.update(this.detailView());
     this.earthMat.uniforms.uDetailOn.value = this.detail.on;
+    this.earthMat.uniforms.uDetailFeather.value = this.detail.feather;
   }
 
   /** The surface point under the view centre (ray against the Earth sphere), its distance and the screen scale; null looking at space. */

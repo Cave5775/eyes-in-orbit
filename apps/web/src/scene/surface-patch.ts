@@ -7,7 +7,7 @@ import {
 import { bodyAxes } from '../lib/traverse';
 import { refPositionEci } from '../lib/ref-body';
 import { SHADING } from './materials';
-import { revokeTileUrl, tileObjectUrl } from '../lib/tile-image';
+import { retryDelayMs, revokeTileUrl, tileObjectUrl } from '../lib/tile-image';
 import type { TileSource } from './earth-detail';
 
 /**
@@ -23,7 +23,6 @@ import type { TileSource } from './earth-detail';
  */
 
 const SELECT_EVERY_MS = 120;
-const RETRY_FAILED_MS = 60_000;
 /** hidden this long, the patch gives its textures and meshes back */
 const RELEASE_AFTER_MS = 30_000;
 
@@ -34,6 +33,10 @@ interface Tex {
   img: HTMLImageElement | null;
   at: number;
   used: number;
+  /** failures in a row (the retry delay grows with it) */
+  fails: number;
+  /** the object URL set on `img` while it loads, freed when the entry is dropped first */
+  url?: string;
 }
 
 interface Drawn {
@@ -234,7 +237,7 @@ export class SurfacePatch {
     for (const t of this.textures.values()) if (t.state === 'loading') loading++;
     const held = (k: string) => {
       const t = this.textures.get(k);
-      return !!t && (t.state !== 'failed' || wall - t.at < RETRY_FAILED_MS);
+      return !!t && (t.state !== 'failed' || wall - t.at < retryDelayMs(t.fails));
     };
     for (const k of requestsFor(wanted, held, loading, MAX_IN_FLIGHT)) this.load(k, wall);
     const keep = new Set(wanted);
@@ -252,7 +255,7 @@ export class SurfacePatch {
     const [mission, id, z, x, y] = key.split('/');
     const layer = mmgisLayer(mission, id);
     const url = layer ? this.tileUrl(layer, Number(z), Number(x), Number(y)) : null;
-    const entry: Tex = { state: url ? 'loading' : 'failed', tex: null, img: null, at: wall, used: wall };
+    const entry: Tex = { state: url ? 'loading' : 'failed', tex: null, img: null, at: wall, used: wall, fails: this.textures.get(key)?.fails ?? 0 };
     this.textures.set(key, entry);
     if (!url) return;
     const img = new Image();
@@ -270,6 +273,7 @@ export class SurfacePatch {
     };
     const fail = () => {
       entry.state = 'failed';
+      entry.fails++;
       entry.at = performance.now();
     };
     img.onerror = () => {
@@ -279,7 +283,7 @@ export class SurfacePatch {
     if (this.tileBytes && layer) {
       // bytes from the data engine (its blob store first, NASA once): same-origin, so WebGL always takes them
       this.tileBytes({ kind: 'mmgis', mission, layer: id, z: Number(z), x: Number(x), y: Number(y) }).then((d) => {
-        if (!this.disposed && this.textures.get(key) === entry) img.src = tileObjectUrl(d);
+        if (!this.disposed && this.textures.get(key) === entry) img.src = entry.url = tileObjectUrl(d);
       }, () => {
         if (this.textures.get(key) === entry) fail();
       });
@@ -295,6 +299,7 @@ export class SurfacePatch {
     if (t.img && t.state === 'loading') {
       t.img.onload = t.img.onerror = null;
       t.img.src = '';
+      if (t.url) revokeTileUrl(t.url); // the object URL of a download that never finished
     }
     t.img = null;
   }

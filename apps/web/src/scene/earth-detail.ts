@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import {
-  ATLAS, TILE_PX, detailLevel, gibsTileUrl, nextWindow, windowBox, windowTiles, type DetailView, type DetailWindow,
+  ATLAS, TILE_PX, FEATHER_NARROW, detailFeather, detailLevel, gibsTileUrl, nextWindow, windowBox, windowTiles, type DetailView, type DetailWindow,
 } from '../lib/earth-detail';
-import { revokeTileUrl, tileObjectUrl } from '../lib/tile-image';
+import { retryDelayMs, revokeTileUrl, tileObjectUrl } from '../lib/tile-image';
 import type { TileData, TileRef } from '../engine/tiles';
 
 /** Where tile bytes come from: the data engine (`Api.tile`: its blob store, then NASA), or null for the image address straight from NASA. */
@@ -16,13 +16,14 @@ export type TileSource = ((ref: TileRef) => Promise<TileData>) | null;
  */
 
 const MAX_IMAGES = 96;
-const RETRY_FAILED_MS = 30_000;
 
 interface Tile {
   state: 'loading' | 'ready' | 'failed';
   img: HTMLImageElement;
   at: number;
   used: number;
+  /** failures in a row, for the retry delay */
+  fails: number;
 }
 
 export interface DetailStats {
@@ -37,6 +38,8 @@ export class EarthDetail {
   readonly box = new THREE.Vector4(0, 0, 1, 1);
   /** 1 while a window is active (the shader's uDetailOn) */
   on = 0;
+  /** the width of the window's soft edge as a share of the atlas (the shader's uDetailFeather) */
+  feather = FEATHER_NARROW;
   enabled = true;
 
   private readonly canvas = document.createElement('canvas');
@@ -44,6 +47,8 @@ export class EarthDetail {
   private readonly tiles = new Map<string, Tile>();
   private window: DetailWindow | null = null;
   private dirty = false;
+  /** counts window changes: the engine drops the queued downloads of older windows (`TileRef.gen`) */
+  private gen = 0;
   private disposed = false;
 
   constructor(maxAnisotropy = 8, private readonly source: TileSource = null) {
@@ -74,9 +79,11 @@ export class EarthDetail {
     const w = nextWindow(this.window, z, view.latDeg, view.lonDeg);
     if (w !== this.window) {
       this.window = w;
+      this.gen++;
       this.box.set(...windowBox(w));
       this.dirty = true;
     }
+    this.feather = detailFeather(w.z, view);
     this.request(w, view, now);
     if (this.dirty) this.redraw(w);
     this.on = 1;
@@ -92,13 +99,14 @@ export class EarthDetail {
       const have = this.tiles.get(key);
       if (have) {
         have.used = now;
-        if (have.state !== 'failed' || now - have.at < RETRY_FAILED_MS) continue;
+        if (have.state !== 'failed' || now - have.at < retryDelayMs(have.fails)) continue;
       }
       const img = new Image();
-      const tile: Tile = { state: 'loading', img, at: now, used: now };
+      const tile: Tile = { state: 'loading', img, at: now, used: now, fails: have?.fails ?? 0 };
       this.tiles.set(key, tile);
       const fail = () => {
         tile.state = 'failed';
+        tile.fails++;
         tile.at = performance.now();
       };
       img.onload = () => {
@@ -113,10 +121,13 @@ export class EarthDetail {
       };
       if (this.source) {
         // same-origin bytes from the engine: nothing to taint, and a tile it already holds costs no request
-        this.source({ kind: 'gibs', z: t.z, x: t.x, y: t.y }).then((d) => {
+        this.source({ kind: 'gibs', z: t.z, x: t.x, y: t.y, gen: this.gen }).then((d) => {
           if (!this.disposed && this.tiles.get(key) === tile) img.src = tileObjectUrl(d);
-        }, () => {
-          if (this.tiles.get(key) === tile) fail();
+        }, (err: unknown) => {
+          if (this.tiles.get(key) !== tile) return;
+          // dropped because the window moved on (not a failure): forget it, it is asked for again if the window comes back
+          if ((err as { name?: string } | null)?.name === 'TileSuperseded') this.tiles.delete(key);
+          else fail();
         });
       } else {
         img.crossOrigin = 'anonymous'; // GIBS sends Access-Control-Allow-Origin: *; the atlas canvas must stay usable by WebGL

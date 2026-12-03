@@ -324,6 +324,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
       },
     });
     tiles = new TileService({ store: kv, limiter, fetch: opts.fetch, offline: config.offline });
+    void tiles.trimAll(); // the close-up tile caps once at startup, off the startup path
     describe = new DescribeService({ store: kv, http, config, hub, credentials });
     archive = new ArchiveImagesService({ store: kv, http });
     telemetry = new TelemetryService({ hub, store: kv, refresh: () => { syncLaunchEntities(hub); hub.flush(); } });

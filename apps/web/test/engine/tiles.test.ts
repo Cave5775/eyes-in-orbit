@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { LimitedError, Limiter } from '../../src/engine/net/limiter';
 import { LIMITS } from '../../src/engine/net/limits';
 import { MemoryKv } from '../../src/engine/store';
+import { RPC_TIMEOUT_MS } from '../../src/api/data-link';
 import {
-  CONCURRENCY, GIBS_TILE_PREFIX, MMGIS_TILE_PREFIX, TILE_TTL_MS, TileService, tileAddress, tileKey, type TileRef,
+  CONCURRENCY, FETCH_TIMEOUT_MS, GIBS_TILE_PREFIX, LIMITER_WAIT_MS, MISS_PREFIX, MMGIS_TILE_PREFIX, QUEUE_WAIT_MS, TILE_TTL_MS, TileBusy, TileMiss,
+  TileService, TileSuperseded, tileAddress, tileKey, type TileRef,
 } from '../../src/engine/tiles';
 import { gibsTileUrl } from '../../src/lib/earth-detail';
 
@@ -18,7 +20,7 @@ function rig(body: () => Uint8Array = () => jpeg(), opts: { caps?: { gibs?: numb
   let t = T0;
   const store = opts.store ?? new MemoryKv();
   const asked: string[] = [];
-  const state = { online: opts.online ?? true, fail: false, status: 200, active: 0, maxActive: 0, hold: false };
+  const state = { online: opts.online ?? true, fail: false, status: 200, statusOf: undefined as undefined | ((url: string) => number), active: 0, maxActive: 0, hold: false };
   let release: (() => void)[] = [];
   const fetchImpl = (async (url: string) => {
     asked.push(String(url));
@@ -27,10 +29,11 @@ function rig(body: () => Uint8Array = () => jpeg(), opts: { caps?: { gibs?: numb
     if (state.hold) await new Promise<void>((r) => release.push(r));
     state.active--;
     if (state.fail) throw new TypeError('Failed to fetch');
-    return new Response(state.status === 200 ? (body() as BodyInit) : 'no', { status: state.status, headers: { 'content-type': 'image/jpeg' } });
+    const status = state.statusOf?.(String(url)) ?? state.status;
+    return new Response(status === 200 ? (body() as BodyInit) : 'no', { status, headers: { 'content-type': 'image/jpeg' } });
   }) as unknown as typeof fetch;
   const limiter = new Limiter(store, { limits: LIMITS, now: () => t, sleep: async (ms) => { t += ms; } });
-  const service = () => new TileService({ store, limiter, fetch: fetchImpl, now: () => t, online: () => state.online, offline: opts.offline, caps: opts.caps });
+  const service = (extra: { queueWaitMs?: number } = {}) => new TileService({ store, limiter, fetch: fetchImpl, now: () => t, online: () => state.online, offline: opts.offline, caps: opts.caps, ...extra });
   return { store, asked, state, service, advance: (ms: number) => { t += ms; }, now: () => t, releaseAll: () => { release.forEach((r) => r()); release = []; } };
 }
 
@@ -109,18 +112,22 @@ describe('TileService', () => {
     expect(o.asked).toEqual([]);
   });
 
-  it('refreshes a stale tile when the network works and keeps the old one when it does not', async () => {
+  it('shows a stale tile at once and refreshes it in the background; a failed refresh leaves the old one', async () => {
     let fill = 9;
     const r = rig(() => jpeg(64, fill));
     await r.service().get(naples);
     r.advance(TILE_TTL_MS + 1000);
     r.state.fail = true;
-    const old = await r.service().get(naples);
-    expect(old.bytes[10]).toBe(9); // the stored one stands in
+    expect((await r.service().get(naples)).bytes[10]).toBe(9); // network down: the stored one
     r.state.fail = false;
-    r.advance(10_000);
+    r.state.hold = true; // a slow network: the answer does not wait for it
     fill = 5;
-    expect((await r.service().get(naples)).bytes[10]).toBe(5); // the refreshed bytes
+    r.advance(60_000);
+    expect((await r.service().get(naples)).bytes[10]).toBe(9);
+    r.state.hold = false;
+    r.releaseAll();
+    for (let i = 0; i < 20 && (await r.service().get(naples)).bytes[10] !== 5; i++) await new Promise((x) => setTimeout(x, 2));
+    expect((await r.service().get(naples)).bytes[10]).toBe(5); // renewed
   });
 
   it('keeps nothing of an answer that is not an image or not a success', async () => {
@@ -167,6 +174,7 @@ describe('TileService', () => {
       await s.get({ kind: 'gibs', z: 6, x: i, y: 20 });
       r.advance(1000);
     }
+    await new Promise((x) => setTimeout(x, 5)); // the trim runs on its own, off the download
     expect((await r.store.blobStats(GIBS_TILE_PREFIX)).bytes).toBeLessThanOrEqual(1500 + 8 * 100);
     expect((await r.store.blobStats(GIBS_TILE_PREFIX)).count).toBeLessThan(40);
     await s.get(gale);
@@ -195,5 +203,98 @@ describe('TileService', () => {
     const r = rig();
     await expect(r.service().get({ kind: 'gibs', z: 2, x: 0, y: 0 })).rejects.toThrow(/not a tile/);
     expect(r.asked).toEqual([]);
+  });
+
+  it('treats HTTP 403 and 404 on a tile as that tile missing, remembers it, and keeps the source open', async () => {
+    const r = rig();
+    r.state.statusOf = (u) => (u.endsWith('/1993.png') ? 403 : u.includes('BBOX=0,') ? 404 : 200);
+    const s = r.service();
+    await expect(s.get(gale)).rejects.toBeInstanceOf(TileMiss); // the S3 host answers 403 for a missing key
+    expect(await r.store.get(MISS_PREFIX + tileKey(gale))).toMatchObject({ value: 403, ttlMs: 7 * 86_400_000 });
+    r.asked.length = 0;
+    await expect(s.get(gale)).rejects.toBeInstanceOf(TileMiss);
+    expect(r.asked).toEqual([]); // not asked again
+    // other Mars tiles still load: one hole in a mosaic is not a block of the source
+    r.state.statusOf = undefined;
+    const other: TileRef = { ...gale, y: 1994 };
+    await expect(s.get(other)).resolves.toMatchObject({ type: 'image/jpeg' });
+    expect(r.asked).toHaveLength(1);
+    // after a week it is asked again, and a good answer clears the memory
+    r.advance(8 * 86_400_000);
+    await s.get(gale);
+    expect(await r.store.get(MISS_PREFIX + tileKey(gale))).toBeUndefined();
+  });
+
+  it('gives up waiting for a download slot after the queue time with a busy failure, and the next ask still works', async () => {
+    const r = rig();
+    r.state.hold = true;
+    const s = r.service({ queueWaitMs: 30 });
+    const busy = Array.from({ length: CONCURRENCY }, (_, i) => s.get({ kind: 'gibs', z: 5, x: i, y: 10 }));
+    for (let i = 0; i < 50 && r.state.active < CONCURRENCY; i++) await new Promise((x) => setTimeout(x, 1));
+    await expect(s.get({ kind: 'gibs', z: 5, x: 9, y: 10 })).rejects.toBeInstanceOf(TileBusy);
+    r.state.hold = false;
+    r.releaseAll();
+    await Promise.all(busy);
+    await expect(s.get({ kind: 'gibs', z: 5, x: 9, y: 10 })).resolves.toBeDefined();
+  });
+
+  it('leaves the RPC more time than a tile can take: queue wait + limiter wait + download', () => {
+    expect(RPC_TIMEOUT_MS.tile!).toBeGreaterThan(QUEUE_WAIT_MS + LIMITER_WAIT_MS + FETCH_TIMEOUT_MS);
+    expect(LIMITS.gibs.maxWaitMs).toBe(LIMITER_WAIT_MS); // the one wait the engine uses, not a second hard-coded number
+    expect(LIMITS['mmgis-tiles'].maxWaitMs).toBe(LIMITER_WAIT_MS);
+  });
+
+  it('offline with nothing stored fails before the limiter is asked', async () => {
+    const r = rig(undefined, { online: false });
+    await expect(r.service().get(naples)).rejects.toThrow(/offline/);
+    expect(r.asked).toEqual([]);
+    expect(await r.store.get('limit:gibs')).toBeUndefined(); // no attempt counted
+  });
+
+  it('pauses all tiles after a network failure so retries cannot use up the hourly cap', async () => {
+    const r = rig();
+    r.state.fail = true;
+    const s = r.service();
+    await expect(s.get(naples)).rejects.toThrow();
+    r.state.fail = false;
+    await expect(s.get({ ...naples, x: 16 })).rejects.toBeInstanceOf(LimitedError);
+    expect(r.asked).toHaveLength(1);
+    r.advance(20_000); // the first pause is 15 s
+    await expect(s.get({ ...naples, x: 16 })).resolves.toBeDefined();
+  });
+
+  it('drops the queued downloads of an older window when a newer one asks, so the newest is fetched first', async () => {
+    const r = rig();
+    r.state.hold = true;
+    const s = r.service();
+    const old = Array.from({ length: 7 }, (_, i) => s.get({ kind: 'gibs', z: 5, x: i, y: 10, gen: 1 }));
+    old.forEach((p) => p.catch(() => undefined));
+    for (let i = 0; i < 50 && r.state.active < CONCURRENCY; i++) await new Promise((x) => setTimeout(x, 1));
+    const fresh = s.get({ kind: 'gibs', z: 5, x: 20, y: 10, gen: 2 });
+    const settled = await Promise.allSettled(old.slice(CONCURRENCY));
+    expect(settled.every((x) => x.status === 'rejected' && x.reason instanceof TileSuperseded)).toBe(true); // the three that had not started
+    r.state.hold = false;
+    r.releaseAll();
+    for (let i = 0; i < 10; i++) {
+      r.releaseAll();
+      await new Promise((x) => setTimeout(x, 2));
+    }
+    await expect(fresh).resolves.toBeDefined();
+    expect(r.asked).toHaveLength(CONCURRENCY + 1); // the started four and the new one; the dropped three were never sent
+    // the dropped tile asked again (in the new window) is a fresh request, not the dead promise
+    await expect(s.get({ kind: 'gibs', z: 5, x: 6, y: 10, gen: 2 })).resolves.toBeDefined();
+  });
+
+  it('trims both sources at startup', async () => {
+    const r = rig(() => jpeg(92), { caps: { gibs: 250, mmgis: 150 } });
+    const first = r.service();
+    await first.get(naples);
+    await first.get({ ...naples, x: 16 });
+    await first.get({ ...naples, x: 15 });
+    await first.get(gale);
+    await first.get({ ...gale, y: 1994 });
+    await first.trimAll();
+    expect((await r.store.blobStats(GIBS_TILE_PREFIX)).bytes).toBeLessThanOrEqual(250);
+    expect((await r.store.blobStats(MMGIS_TILE_PREFIX)).bytes).toBeLessThanOrEqual(150);
   });
 });

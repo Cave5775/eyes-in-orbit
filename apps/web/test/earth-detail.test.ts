@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ATLAS, DETAIL_MAX_Z, gibsBbox, gibsTileUrl, isGibsTile, TILE_PX, detailLevel, kmPerScreenPx, nextWindow, tileDeg, uOfLon, vOfLat, windowBox, windowFor, windowTiles,
+  ATLAS, DETAIL_MAX_Z, FEATHER_NARROW, FEATHER_WIDE, detailFeather, viewSpanDeg, gibsBbox, gibsTileUrl, isGibsTile, TILE_PX, detailLevel, kmPerScreenPx, nextWindow, tileDeg, uOfLon, vOfLat, windowBox, windowFor, windowTiles,
   type DetailView,
 } from '../src/lib/earth-detail';
 
@@ -142,5 +142,47 @@ describe('GIBS tile address', () => {
     expect(isGibsTile(2, 0, 0)).toBe(false);
     expect(isGibsTile(7, 0, 0)).toBe(false);
     expect(isGibsTile(4, 1.5, 0)).toBe(false);
+  });
+});
+
+describe('window edge softness', () => {
+  const v = (d: number, over: Partial<DetailView> = {}) => view(d, over);
+  const feather = (d: number, over: Partial<DetailView> = {}) => detailFeather(detailLevel(v(d, over))!, v(d, over));
+
+  it('is narrow where the window covers the view and wide where it is only the middle of it', () => {
+    expect(feather(1500)).toBe(FEATHER_NARROW); // level 4 or finer, the whole view inside the window
+    expect(feather(600)).toBe(FEATHER_NARROW);
+    expect(feather(4500)).toBeGreaterThan(0.2); // the window's rectangle is on screen
+    expect(feather(4500)).toBeLessThanOrEqual(FEATHER_WIDE);
+  });
+
+  it('widens steadily with how much of the view the window misses, and never goes past the cap or under the narrow edge', () => {
+    let last = 0;
+    for (const d of [1500, 2200, 2600, 3000, 3500, 4000, 4500, 4700]) {
+      const f = feather(d);
+      expect(f).toBeGreaterThanOrEqual(last);
+      expect(f).toBeGreaterThanOrEqual(FEATHER_NARROW);
+      expect(f).toBeLessThanOrEqual(FEATHER_WIDE);
+      last = f;
+    }
+    expect(detailFeather(4, v(60000))).toBe(FEATHER_WIDE);
+  });
+
+  it('holds the whole view inside the sharp part of the window whenever the window covers it', () => {
+    for (const d of [300, 800, 1500]) {
+      const z = detailLevel(v(d))!;
+      expect(viewSpanDeg(v(d)) / (ATLAS * tileDeg(z))).toBeLessThanOrEqual(0.75 + 1e-9);
+    }
+  });
+});
+
+describe('window identity near the grid edge', () => {
+  it('returns the same window object while a clamped window is unchanged (no redraw)', () => {
+    const w0 = nextWindow(null, 5, 89.5, 10);
+    expect(w0.ty).toBe(0); // clamped at the pole
+    for (const lat of [89.6, 89.9, 89.2]) expect(nextWindow(w0, 5, lat, 10.3)).toBe(w0);
+    const e = nextWindow(null, 5, 20, 179.9);
+    expect(e.tx).toBe(2 ** 6 - ATLAS); // clamped at the date line
+    expect(nextWindow(e, 5, 20, 179.95)).toBe(e);
   });
 });

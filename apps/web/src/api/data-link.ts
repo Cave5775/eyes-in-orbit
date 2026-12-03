@@ -25,7 +25,7 @@ export class RpcFailure extends Error {
  */
 export const RPC_TIMEOUT_MS: Partial<Record<RpcMethod, number>> = {
   entities: 60_000, search: 8_000, match: 15_000, launches: 20_000, news: 20_000, dsn: 20_000, describe: 30_000, archiveImages: 30_000,
-  iss: 20_000, health: 30_000, ascent: 8_000, traverse: 15_000, minorPlanetIndex: 15_000, minorPlanetChunk: 120_000, tile: 40_000,
+  iss: 20_000, health: 30_000, ascent: 8_000, traverse: 15_000, minorPlanetIndex: 15_000, minorPlanetChunk: 120_000, tile: 60_000,
   minorPlanetsStatus: 8_000, minorPlanetsCancel: 8_000, credentials: 8_000, saveCredentials: 8_000, clearCredentials: 8_000,
 };
 
