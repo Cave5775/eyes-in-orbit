@@ -75,6 +75,12 @@ export interface Api {
   minorPlanetIndex(): Promise<MinorPlanetIndex | null>;
   /** Chunk k of the stored orbits as an `MPCB` container (core `mpcorb.ts`); the bytes are handed over, not copied. */
   minorPlanetChunk(k: number): Promise<Uint8Array>;
+  /**
+   * The JPEG bytes of a body's surface map (registry id: `EARTH`, `MOON`, `MARS`, ...), streamed from its source the first time and then
+   * served from the browser's store (engine/textures.ts); handed over, not copied. With `preview`: only a small stand-in (the Earth's 2048 px, not stored), and only while the real map is not stored yet. Null when the body has no map or it cannot be had
+   * (offline, a failed or limited request): the body keeps its procedural look.
+   */
+  bodyTexture(bodyId: string, preview?: boolean): Promise<ArrayBuffer | null>;
   /** The download state (see `MinorPlanetStatus`); changes are also pushed as `minorPlanets` stream messages. */
   minorPlanetsStatus(): Promise<MinorPlanetStatus>;
   /** Download (or, with `force`, refresh) the MPCORB orbits; fresh stored data is left alone. Resolves with the final state when it ends. */

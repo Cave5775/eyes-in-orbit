@@ -15,6 +15,7 @@ import {
   CREDIT, MPCORB_META_KEY, createMinorPlanets, downloadMinorPlanets, mpcorbChunkKey, storedMinorPlanets, type StoredMeta,
 } from '../engine/connectors/minor-planets';
 import { observatories } from '../engine/connectors/observatories';
+import { TextureService } from '../engine/textures';
 import { snapi, searchNews } from '../engine/connectors/snapi';
 import { createSpacetrack } from '../engine/connectors/spacetrack';
 import { readTraverse, surfaceSites } from '../engine/connectors/surface-sites';
@@ -111,6 +112,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
   let telemetry!: TelemetryService;
   let http!: Http;
   let limiter!: Limiter;
+  let textures!: TextureService;
   const search = new EntitySearch(hub);
 
   // ---- push (the old /stream)
@@ -250,6 +252,10 @@ export function createDataService(opts: DataServiceOptions): DataService {
         const bytes = await minorPlanetChunk(Number(a[0]));
         return { value: bytes, transfer: [bytes.buffer as ArrayBuffer] };
       }
+      case 'bodyTexture': {
+        const bytes = a[1] ? await textures.preview(String(a[0])) : await textures.get(String(a[0]));
+        return bytes ? { value: bytes, transfer: [bytes] } : { value: null };
+      }
       case 'minorPlanetsStatus': return { value: mpRun ? mp : await mpStored() };
       case 'minorPlanetsDownload': return { value: await minorPlanetsDownload(a[0]) };
       case 'minorPlanetsCancel':
@@ -305,6 +311,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
     }
     limiter = new Limiter(kv, { withLock, ...(opts.limits ? { limits: opts.limits } : {}) });
     http = new Http(kv, { offline: config.offline, fetch: opts.fetch, limiter });
+    textures = new TextureService({ store: kv, limiter, fetch: opts.fetch, offline: config.offline });
     credentials = new Credentials({
       store: kv, limiter,
       onChange: (r) => {

@@ -136,6 +136,36 @@ export const LIMITS: Record<string, SourceLimit> = {
     minSpacingMs: 5000, perHour: 4, perDay: 12, maxWaitMs: 0,
     blockOn: { 403: 6 * HOUR, 429: 6 * HOUR, 503: 3 * HOUR },
   },
+  // Body surface maps (engine/textures.ts): one GetMap per body, once (cached 180 days), so a few requests a session. Each host answers
+  // Access-Control-Allow-Origin: *; a failure backs off exponentially (not flagged opaque: these hosts are not known to block without CORS headers).
+  // https://planetarymaps.usgs.gov/ : USGS Astrogeology WMS, no stated limit and no access constraints (US government work); it is a CGI that renders each map on demand, so spaced out
+  'usgs-maps': {
+    label: 'USGS Astrogeology maps', policy: 'unpublished (https://astrogeology.usgs.gov/: free, credit USGS Astrogeology)',
+    minSpacingMs: 1500, perHour: 60,
+    blockOn: { 429: 15 * MIN, 503: 15 * MIN },
+    backoff: { baseMs: MIN, maxMs: 30 * MIN },
+  },
+  // https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy and https://wikitech.wikimedia.org/wiki/Robot_policy : upload.wikimedia.org serves static files through a CDN; a browser sends its own User-Agent
+  'wikimedia-upload': {
+    label: 'Wikimedia Commons files', policy: 'https://wikitech.wikimedia.org/wiki/Robot_policy',
+    minSpacingMs: 1500, perHour: 20,
+    blockOn: { 429: 5 * MIN },
+    backoff: { baseMs: MIN, maxMs: 30 * MIN },
+  },
+  // three.js example images on threejs.org (static files); the site states no limit
+  threejs: {
+    label: 'three.js example textures', policy: 'unpublished (static files, https://threejs.org/)',
+    minSpacingMs: 2000, perHour: 10,
+    blockOn: { 429: 15 * MIN },
+    backoff: { baseMs: MIN, maxMs: 30 * MIN },
+  },
+  // the Earth's base map: one 8192 x 4096 GetMap (about 3 MB) from the GIBS WMS, cached 180 days; its own source so the tile limits of 'gibs' are not used up by it
+  'gibs-basemap': {
+    label: 'NASA GIBS Earth base map', policy: 'unpublished (https://nasa-gibs.github.io/gibs-api-docs/, same service as gibs)',
+    minSpacingMs: 1500, perHour: 10, maxWaitMs: 60_000,
+    blockOn: { 429: 15 * MIN, 503: 15 * MIN },
+    backoff: { baseMs: MIN, maxMs: 30 * MIN },
+  },
   other: { label: 'Other hosts', policy: 'unpublished', minSpacingMs: 1000, perHour: 120 },
 };
 
@@ -156,6 +186,9 @@ export function sourceForUrl(url: string): string {
   if (is('wikipedia.org') || is('wikidata.org')) return 'wikimedia';
   if (is('esoc.esa.int')) return 'discos';
   if (is('gibs.earthdata.nasa.gov')) return 'gibs';
+  if (is('planetarymaps.usgs.gov')) return 'usgs-maps';
+  if (is('upload.wikimedia.org') || is('commons.wikimedia.org')) return 'wikimedia-upload';
+  if (is('threejs.org')) return 'threejs';
   if (is('mast.stsci.edu')) return 'mast';
   if (is('mars.nasa.gov')) return 'mmgis';
   if (is('minorplanetcenter.net') || is('minorplanetcenter.org')) return 'mpcorb';

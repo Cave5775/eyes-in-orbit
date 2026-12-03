@@ -17,7 +17,7 @@ export type RpcResult<M extends RpcMethod> = Awaited<ReturnType<Api[M]>>;
 /** Every method name (the handler rejects anything else). */
 export const RPC_METHODS: readonly RpcMethod[] = [
   'entities', 'search', 'match', 'launches', 'news', 'dsn', 'describe', 'archiveImages', 'iss', 'health', 'ascent', 'traverse',
-  'minorPlanetIndex', 'minorPlanetChunk', 'minorPlanetsStatus', 'minorPlanetsDownload', 'minorPlanetsCancel',
+  'minorPlanetIndex', 'minorPlanetChunk', 'bodyTexture', 'minorPlanetsStatus', 'minorPlanetsDownload', 'minorPlanetsCancel',
   'credentials', 'saveCredentials', 'clearCredentials',
 ];
 

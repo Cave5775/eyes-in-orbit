@@ -15,7 +15,7 @@ import { minorPlanetRecord } from '../scene/minor-planets';
 import { rememberPicked } from '../lib/minor-planet-recent';
 import { SceneController, type PathLabel, type SceneStats } from '../scene/SceneController';
 import { usePanels } from '../state/panels';
-import { api } from '../api/client';
+import { api, dataReady } from '../api/client';
 import { hasTraverse } from '@eio/core';
 import { traverseRetryMs } from '../lib/traverse';
 import { clock, runtime, type CameraCommands } from '../state/runtime';
@@ -141,6 +141,7 @@ export function SceneView() {
         store.getState().removeEntities(r.evict);
       },
       tileUrl: (layer, z, x, y) => api.mapTile(layer, z, x, y),
+      bodyTexture: (id, preview) => dataReady.then(() => api.bodyTexture(id, preview)),
       onPickMany: (ids, total, x, y) => {
         const ents = store.getState().entities;
         const items: PickItem[] = [];

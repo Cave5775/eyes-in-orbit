@@ -45,6 +45,8 @@ export function createMockApi(nowMs = Date.now(), satCount = 2000): Api {
   return {
     minorPlanetIndex: async () => mockMinorPlanetIndex(nowMs),
     minorPlanetChunk: async (k) => mockMinorPlanetChunk(k),
+    // the mock has no map files: every body keeps its procedural look
+    bodyTexture: async () => null,
     // the mock's sample is always "stored": nothing to download
     minorPlanetsStatus: async () => ({ state: 'ready', count: (await mockMinorPlanetIndex(nowMs)).count, fetchedAt: nowMs }),
     minorPlanetsDownload: async () => ({ state: 'ready', count: (await mockMinorPlanetIndex(nowMs)).count, fetchedAt: nowMs }),

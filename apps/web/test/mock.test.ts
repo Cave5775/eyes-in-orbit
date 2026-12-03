@@ -251,3 +251,12 @@ describe('mock non-SGP4 entities', () => {
     expect(['daylight', 'eclipsed']).toContain(fix.visibility);
   });
 });
+
+import { createMockApi } from '../src/mock/mock-api';
+describe('mock Api body maps', () => {
+  it('has no map files: every body keeps its procedural look', async () => {
+    const api = createMockApi(NOW, 10);
+    expect(await api.bodyTexture('EARTH')).toBeNull();
+    expect(await api.bodyTexture('MARS', true)).toBeNull();
+  });
+});

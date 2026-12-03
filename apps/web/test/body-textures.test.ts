@@ -3,7 +3,8 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { bodyEntityRecords, defaultBodies, NO_ROTATION, surfaceSiteRecords } from '@eio/core';
-import { BODY_TEXTURES, MAP_LOAD_PX, mapWanted, selectedBodyEntityId, textureCredits, textureOf, textureU } from '../src/lib/body-textures';
+import { TEXTURE_SOURCES } from '../src/engine/textures';
+import { BODY_TEXTURES, MAP_LOAD_PX, mapRetryDelayMs, mapWanted, selectedBodyEntityId, textureCredits, textureOf, textureU } from '../src/lib/body-textures';
 import { refPositionEci, refRadiusKm } from '../src/lib/ref-body';
 import { CelestialLayer, createMapSphere, type MapEnv } from '../src/scene/celestial';
 import { createBodyMaterial, createMapMaterial } from '../src/scene/materials';
@@ -55,18 +56,19 @@ describe('the texture table', () => {
     }
   });
 
-  it('has unique, plain file names that scripts/fetch-assets.mjs downloads, and every one is documented', () => {
-    const files = Object.values(BODY_TEXTURES).map((t) => t.file);
-    expect(new Set(files).size).toBe(files.length);
-    const script = read('scripts/fetch-assets.mjs');
+  it('has a source in the engine for every mapped body (and for the Earth and the Moon), and every one is documented', () => {
     const reference = read('docs/reference.md');
-    for (const f of files) {
-      expect(f).toMatch(/^[a-z]+\.jpg$/);
-      const stem = f.replace('.jpg', '');
-      // the script names each file as `textures/<f>` or builds it from usgs('<stem>', ...)
-      expect(script.includes(`textures/${f}`) || script.includes(`usgs('${stem}'`), f).toBe(true);
-      expect(reference.includes(f), f).toBe(true);
+    for (const id of Object.keys(BODY_TEXTURES)) {
+      expect(TEXTURE_SOURCES[id], id).toBeDefined();
+      expect(reference.toLowerCase().includes(id.toLowerCase()), id).toBe(true);
     }
+    // nothing in the engine table that the scene would never ask for
+    expect(Object.keys(TEXTURE_SOURCES).filter((id) => !(id in BODY_TEXTURES)).sort()).toEqual(['EARTH', 'MOON']);
+  });
+
+  it('retries a map that could not be had with a doubling delay, from 2 to at most 30 minutes', () => {
+    expect([1, 2, 3, 4, 5, 6, 40].map(mapRetryDelayMs)).toEqual([2, 4, 8, 16, 30, 30, 30].map((m) => m * 60_000));
+    expect(mapRetryDelayMs(0)).toBe(2 * 60_000);
   });
 
   it('uses the east-right centred layout everywhere (what the script requests from the WMS) and lazy loading except Mars', () => {
@@ -76,7 +78,7 @@ describe('the texture table', () => {
       expect(t.credit.length).toBeGreaterThan(10);
     }
     expect(textureOf('SATURN')).toBeUndefined();
-    expect(textureOf('JUPITER')?.file).toBe('jupiter.jpg');
+    expect(textureOf('JUPITER')?.layout).toBe('centred-east');
   });
 
   it('is credited in the README', () => {
@@ -153,7 +155,7 @@ describe('lazy loading of a body map in the celestial layer', () => {
 
     layer.update(T0, camAt('IO', MAP_LOAD_PX * 2));
     layer.updateMeshes(FOV, VP);
-    expect(urls).toEqual(['/textures/io.jpg']);
+    expect(urls).toEqual(['IO']);
     expect((io.material as THREE.ShaderMaterial).uniforms.uTex.value).toBe(t);
 
     layer.update(T0, camAt('IO', MAP_LOAD_PX * 0.6)); // under the load size, over 40 %
@@ -176,7 +178,7 @@ describe('lazy loading of a body map in the celestial layer', () => {
     layer.updateMeshes(FOV, VP, null);
     expect(urls).toEqual([]);
     layer.updateMeshes(FOV, VP, 'body-io');
-    expect(urls).toEqual(['/textures/io.jpg']);
+    expect(urls).toEqual(['IO']);
     expect(io.material).not.toBe(tinted);
     layer.updateMeshes(FOV, VP, 'body-io'); // still far, still selected
     expect(io.material).not.toBe(tinted);
@@ -193,23 +195,36 @@ describe('lazy loading of a body map in the celestial layer', () => {
     layer.update(T0, camAt('TITAN', MAP_LOAD_PX * 0.1));
     const site = surfaceSiteRecords().find((r) => r.id === 'site-huygens');
     layer.updateMeshes(FOV, VP, selectedBodyEntityId(site));
-    expect(urls).toEqual(['/textures/titan.jpg']);
+    expect(urls).toEqual(['TITAN']);
     expect(titan.material).not.toBe(tinted);
     layer.updateMeshes(FOV, VP, selectedBodyEntityId(null));
     expect(titan.material).toBe(tinted);
   });
 
-  it('a missing file is asked for once and the body keeps its procedural look', () => {
-    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    let asked = 0;
-    const { layer, io } = make((_u, _ok, fail) => { asked++; fail(); });
-    for (let i = 0; i < 3; i++) {
-      layer.update(T0, camAt('IO', MAP_LOAD_PX * 3));
-      layer.updateMeshes(FOV, VP);
+  it('a map that cannot be had is asked for once, keeps the procedural look, and is asked for again only after the retry delay (never every frame)', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(T0);
+      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      let asked = 0;
+      const { layer, io } = make((_u, _ok, fail) => { asked++; fail(); });
+      const frame = () => { layer.update(T0, camAt('IO', MAP_LOAD_PX * 3)); layer.updateMeshes(FOV, VP); };
+      for (let i = 0; i < 3; i++) frame();
+      expect(asked).toBe(1);
+      expect((io.material as THREE.ShaderMaterial).uniforms.uTint).toBeDefined();
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('map not available'));
+      vi.setSystemTime(T0 + mapRetryDelayMs(1) - 1000);
+      frame();
+      expect(asked).toBe(1);
+      vi.setSystemTime(T0 + mapRetryDelayMs(1) + 1000);
+      frame();
+      expect(asked).toBe(2);
+      vi.setSystemTime(T0 + mapRetryDelayMs(1) + 1000 + mapRetryDelayMs(2) - 1000); // the second failure doubled the wait
+      frame();
+      expect(asked).toBe(2);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(asked).toBe(1);
-    expect((io.material as THREE.ShaderMaterial).uniforms.uTint).toBeDefined();
-    expect(info).toHaveBeenCalledWith(expect.stringContaining('io.jpg is missing'));
   });
 
   it('a map that arrives after the body left is discarded, not applied', () => {
@@ -230,9 +245,9 @@ describe('lazy loading of a body map in the celestial layer', () => {
   it('the eager flag is the one switch: an eager body other than Mars loads at build, a lazy one does not', () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
     const urls: string[] = [];
-    const entry = { file: 'io.jpg', layout: 'centred-east' as const, credit: 'test credit line' };
+    const entry = { layout: 'centred-east' as const, credit: 'test credit line' };
     make((u) => { urls.push(u); }, ['body-io'], { textures: { IO: { ...entry, eager: true } } });
-    expect(urls).toEqual(['/textures/io.jpg']);
+    expect(urls).toEqual(['IO']);
     urls.length = 0;
     make((u) => { urls.push(u); }, ['body-io'], { textures: { IO: entry } });
     expect(urls).toEqual([]);

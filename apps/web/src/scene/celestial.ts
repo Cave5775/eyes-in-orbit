@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { EARTH, MOON, SUN, bodyOf, defaultBodies, hasSurfaceSites, isBodyEntity, type Body, type EntityRecord } from '@eio/core';
 import { bodyFixedToInertial, fitMapSize, poleDirection } from '../lib/body-map';
-import { BODY_TEXTURES, MAP_LOAD_PX, mapWanted, textureOf, type BodyTexture } from '../lib/body-textures';
+import { BODY_TEXTURES, MAP_LOAD_PX, mapRetryDelayMs, mapWanted, textureOf, type BodyTexture } from '../lib/body-textures';
 import { MARKER_BELOW_PX, MARKER_SIZE_PX, bodyStyle, hexRgb } from '../lib/body-style';
 import type { AssetCache } from '../lib/asset-cache';
 import { BODY_SHAPES, MESH_LOAD_PX, baseEllipsoid, ellipsoidScale, type BodyShape, type MeshShape } from '../lib/body-shape';
@@ -16,22 +16,25 @@ import { createBodyMaterial, createMapMaterial, createRingGeometry, createRingMa
 import { MODEL_ASSETS, type LoadedGlb } from './models/glb';
 
 /**
- * Bodies drawn with a map (file in /textures, `npm run assets`): a sphere of the body's equatorial radius (the flattening,
+ * Bodies drawn with a map (streamed by the data engine, Api `bodyTexture`): a sphere of the body's equatorial radius (the flattening,
  * 1/169.8 for Mars, is ignored: the maps are sphere-based simple cylindrical) oriented by its IAU rotation. Until the file
- * has loaded (or when it is missing) the body keeps its tinted sphere. Only Mars is loaded eagerly like this; the other bodies
+ * has arrived (or when it cannot be had) the body keeps its tinted sphere. Only Mars is loaded eagerly like this; the other bodies
  * with a map (lib/body-textures.ts) load it lazily when their disc is big enough (`updateTextures`) and keep their flattening.
  */
-function eagerMap(bodyId: string, table: Readonly<Record<string, BodyTexture>>): { body: Body; file: string } | undefined {
+function eagerMap(bodyId: string, table: Readonly<Record<string, BodyTexture>>): { body: Body } | undefined {
   const t = textureOf(bodyId, table);
-  return t?.eager && defaultBodies.has(bodyId) ? { body: defaultBodies.get(bodyId), file: t.file } : undefined;
+  return t?.eager && defaultBodies.has(bodyId) ? { body: defaultBodies.get(bodyId) } : undefined;
 }
 
 /** What the layer needs from the renderer and the loader; the defaults are for tests (no GPU). */
 export interface MapEnv {
   maxTextureSize: () => number;
   maxAnisotropy: () => number;
-  /** loads an image as a texture; `onError` also covers a response that is no image (the dev server answers a missing file with its HTML page) */
-  loadTexture: (url: string, onLoad: (tex: THREE.Texture) => void, onError: () => void) => void;
+  /**
+   * Gets the map of a body (registry id, `MOON` included) as a texture: the app asks the data engine for the stored or streamed bytes and
+   * decodes them (scene/body-texture-load.ts). `onError` covers no map, a failed request and bytes that are no image; it can come late.
+   */
+  loadTexture: (bodyId: string, onLoad: (tex: THREE.Texture) => void, onError: () => void) => void;
   /**
    * The scene's point material (scene/materials.ts `createPointMaterial`): with it the layer draws a small marker glyph for a body
    * whose disc is under `MARKER_BELOW_PX` px (`updateMarkers`). Its occluder and cone uniforms are the scene's, so a marker is hidden
@@ -49,7 +52,7 @@ export interface MapEnv {
 const DEFAULT_ENV: MapEnv = {
   maxTextureSize: () => 4096,
   maxAnisotropy: () => 1,
-  loadTexture: (url, onLoad, onError) => { new THREE.TextureLoader().load(url, onLoad, undefined, () => onError()); },
+  loadTexture: (_bodyId, _onLoad, onError) => onError(), // no data engine: the procedural look stays
 };
 
 /** Sphere geometry as the Earth and Moon use it: local z = pole, +x = prime meridian at the map centre (u = 0.5), u growing east. */
@@ -90,7 +93,6 @@ interface Drawn extends SceneBody {
 
 /** The lazily loaded map of one body: requested while its disc is big, released (texture and material disposed) when it is small again. */
 interface BodyTex {
-  file: string;
   mesh: THREE.Mesh;
   sun: THREE.Vector3;
   /** the procedural material set aside while the map material is on the mesh */
@@ -100,8 +102,9 @@ interface BodyTex {
   gen: number;
   /** the normal correction of the procedural material (shared with the map material so the terminator does not jump at the swap) */
   inv2: THREE.Vector3;
-  /** the file is not there (or no image): not asked for again this session */
-  missing: boolean;
+  /** the map could not be had `failures` times in a row: not asked for again before `retryAt` (ms, Date.now()), `Infinity` once the layer is disposed */
+  failures: number;
+  retryAt: number;
 }
 
 /** The mesh tier of one body: held (referenced in the cache) while its disc is big, attached to the scene once the file has loaded. */
@@ -128,8 +131,8 @@ interface Markers {
 /**
  * The celestial bodies as the scene draws them, fed by the body ENTITIES (`setBodies`): a map keyed by registry id (each
  * entity's `bodyOf`, the one place the two meet here; the mesh to build depends on the body).
- * - the Moon (textured when /textures/moon.jpg loads, else procedural, IAU rotation) and the Sun (emissive disc and glow)
- *   look and sit exactly as before; Mars is a sphere with the USGS/Viking map (/textures/mars.jpg) on its IAU rotation, a tinted
+ * - the Moon (textured when its map arrives from the data engine, else procedural, IAU rotation) and the Sun (emissive disc and glow)
+ *   look and sit exactly as before; Mars is a sphere with the USGS/Viking map on its IAU rotation, a tinted
  *   sphere until (or unless) it loads; any other registry body is a plain tinted sphere, both lit from the Sun's direction;
  * - the Earth is NOT drawn here (SceneController keeps its own mesh group); the layer only knows its centre, radius and
  *   flattening, so picking, labels, occluders and the disc cones see it with the others.
@@ -150,7 +153,7 @@ export class CelestialLayer {
   private shownList: Drawn[] = [];
   private moonMat: THREE.ShaderMaterial | null = null;
   private markers: Markers | null = null;
-  /** 'texture' once /textures/moon.jpg has loaded */
+  /** 'texture' once the Moon map has loaded */
   mode: 'texture' | 'procedural' = 'procedural';
 
   private readonly env: MapEnv;
@@ -343,7 +346,7 @@ export class CelestialLayer {
    * list, so it hides and picks nothing). With a `map` (Mars) the sphere gets the Moon's treatment: the map as soon as it has
    * loaded (the flattening, 1/169.8, stays ignored as before).
    */
-  private buildGeneric(d: Drawn, map?: { body: Body; file: string }): void {
+  private buildGeneric(d: Drawn, map?: { body: Body }): void {
     const style = bodyStyle(d.bodyId);
     const body = map ? map.body : defaultBodies.has(d.bodyId) ? defaultBodies.get(d.bodyId) : undefined;
     const sunFromBody = new THREE.Vector3(1, 0, 0);
@@ -393,22 +396,24 @@ export class CelestialLayer {
       }
     };
     if (shape?.kind === 'mesh') d.mesh = { spec: shape, held: false, sphere: mesh, group: null, light: null, ambient: null };
-    if (map) this.loadMapTexture(d, mesh, sunFromBody, map.file);
+    if (map) this.loadMapTexture(d, mesh, sunFromBody);
     else {
       const spec = textureOf(d.bodyId, this.env.textures ?? BODY_TEXTURES);
-      if (spec && !spec.eager) d.tex = { file: spec.file, mesh, sun: sunFromBody, tinted: null, held: false, gen: 0, missing: false, inv2: mat.uniforms.uInv2.value as THREE.Vector3 };
+      if (spec && !spec.eager) d.tex = { mesh, sun: sunFromBody, tinted: null, held: false, gen: 0, failures: 0, retryAt: 0, inv2: mat.uniforms.uInv2.value as THREE.Vector3 };
     }
   }
 
   /**
    * Surface maps (lib/body-textures.ts): request a body's map while it is selected or its disc is at least `MAP_LOAD_PX` px (kept until under 40 % of it)
-   * and free it beyond (the selected body's is never freed while it stays selected), so only the bodies being looked at hold video memory. A missing file is asked for once. Call with `updateMeshes`.
+   * and free it beyond (the selected body's is never freed while it stays selected), so only the bodies being looked at hold video memory (and
+   * only those are ever requested from the engine). A map that could not be had is asked for again after `mapRetryDelayMs`. Call with `updateMeshes`.
    */
   private updateTextures(fovDeg: number, viewportPx: number, selectedId: string | null): void {
     if (this.disposed) return;
+    const now = Date.now();
     for (const d of this.list) {
       const t = d.tex;
-      if (!t || t.missing) continue;
+      if (!t || (t.retryAt > now && !t.held)) continue;
       const dist = Math.hypot(d.rel[0], d.rel[1], d.rel[2]);
       const px = bodyDiscRadiusPx(d.radiusKm, d.k, dist, fovDeg, viewportPx);
       const want = mapWanted(px === Infinity ? 1e6 : px, d.entityId === selectedId, t.held, MAP_LOAD_PX, d.shown);
@@ -422,18 +427,19 @@ export class CelestialLayer {
     const gen = ++t.gen;
     const tag = d.bodyId.toLowerCase();
     this.env.loadTexture(
-      `/textures/${t.file}`,
+      d.bodyId,
       (tex) => {
         if (this.disposed || d.removed || !t.held || t.gen !== gen) return tex.dispose();
-        const map = this.fitTexture(tex, t.file, tag);
+        t.failures = 0;
+        const map = this.fitTexture(tex, tag);
         t.tinted = t.mesh.material as THREE.Material;
         t.mesh.material = createMapMaterial(t.sun, map, [t.inv2.x, t.inv2.y, t.inv2.z]);
       },
       () => {
         if (t.gen !== gen) return;
-        t.missing = true;
         t.held = false;
-        console.info(`[${tag}] ${t.file} is missing: keeping the procedural look (run npm run assets, then reload the page)`);
+        t.retryAt = Date.now() + mapRetryDelayMs(++t.failures);
+        console.info(`[${tag}] map not available: keeping the procedural look (asking again in ${Math.round(mapRetryDelayMs(t.failures) / 60_000)} min)`);
       },
     );
   }
@@ -524,26 +530,26 @@ export class CelestialLayer {
   }
 
   /**
-   * The body's map from /textures: a map wider than the GPU's texture limit is scaled down to it (not dropped); a missing
-   * or invalid file leaves the tinted sphere and says how to get the file.
+   * The body's map, asked for when the body is built (Mars): a map wider than the GPU's texture limit is scaled down to it (not
+   * dropped); one that cannot be had leaves the tinted sphere (a reload asks again).
    */
-  private loadMapTexture(d: Drawn, mesh: THREE.Mesh, sun: THREE.Vector3, file: string): void {
+  private loadMapTexture(d: Drawn, mesh: THREE.Mesh, sun: THREE.Vector3): void {
     const tag = d.bodyId.toLowerCase();
     this.env.loadTexture(
-      `/textures/${file}`,
+      d.bodyId,
       (tex) => {
         if (this.disposed || d.removed) return tex.dispose();
-        const map = this.fitTexture(tex, file, tag);
+        const map = this.fitTexture(tex, tag);
         const tinted = mesh.material as THREE.Material;
         mesh.material = createMapMaterial(sun, map);
         tinted.dispose();
       },
-      () => console.info(`[${tag}] ${file} is missing: tinted ${d.bodyId === 'MARS' ? 'Mars' : 'sphere'} (run npm run assets, then reload the page)`),
+      () => console.info(`[${tag}] map not available: tinted ${d.bodyId === 'MARS' ? 'Mars' : 'sphere'}`),
     );
   }
 
   /** A loaded map as the sphere uses it: scaled down to the GPU's texture limit, linear colour, anisotropic. */
-  private fitTexture(tex: THREE.Texture, file: string, tag: string): THREE.Texture {
+  private fitTexture(tex: THREE.Texture, tag: string): THREE.Texture {
     const img = tex.image as { width: number; height: number };
     const max = this.env.maxTextureSize();
     const fit = fitMapSize(img.width, img.height, max);
@@ -555,25 +561,26 @@ export class CelestialLayer {
       canvas.getContext('2d')?.drawImage(img as CanvasImageSource, 0, 0, fit.width, fit.height);
       tex.dispose();
       map = new THREE.CanvasTexture(canvas);
-      console.info(`[${tag}] using ${file} scaled from ${img.width} to ${max} px (GPU texture limit)`);
-    } else console.info(`[${tag}] using ${file} (${img.width} x ${img.height})`);
+      map.flipY = tex.flipY; // the canvas holds the pixels as the source texture does
+      console.info(`[${tag}] using its map scaled from ${img.width} to ${max} px (GPU texture limit)`);
+    } else console.info(`[${tag}] using its map (${img.width} x ${img.height})`);
     map.colorSpace = THREE.NoColorSpace;
     map.anisotropy = Math.min(8, this.env.maxAnisotropy());
     return map;
   }
 
   private loadMoonTexture(mat: THREE.ShaderMaterial): void {
-    new THREE.TextureLoader().load(
-      '/textures/moon.jpg',
+    this.env.loadTexture(
+      'MOON',
       (tex) => {
         if (this.disposed || this.moonMat !== mat) return tex.dispose();
         tex.colorSpace = THREE.NoColorSpace;
+        tex.anisotropy = Math.min(8, this.env.maxAnisotropy());
         mat.uniforms.uTex.value = tex;
         mat.uniforms.uHasTex.value = 1;
         this.mode = 'texture';
       },
-      undefined,
-      () => undefined, // missing/invalid texture: procedural shading stays
+      () => undefined, // no map: procedural shading stays
     );
   }
 
@@ -643,7 +650,7 @@ export class CelestialLayer {
     for (const d of this.drawn.values()) {
       if (d.tex) {
         this.dropMap(d.tex);
-        d.tex.missing = true;
+        d.tex.retryAt = Infinity;
       }
       for (const o of d.objects) {
         const m = (o as THREE.Mesh).material as THREE.ShaderMaterial | undefined;

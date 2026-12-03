@@ -147,15 +147,15 @@ describe('Mars in the celestial layer', () => {
     const mat = mesh.material as THREE.ShaderMaterial;
     expect(mat.uniforms.uTint).toBeDefined();
     expect(mat.uniforms.uTex).toBeUndefined();
-    expect(info).toHaveBeenCalledWith(expect.stringContaining('npm run assets'));
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('map not available'));
   });
 
-  it('asks for /textures/mars.jpg, and a loaded map replaces the tinted material', () => {
+  it('asks the engine for the MARS map, and a loaded map replaces the tinted material', () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
     const urls: string[] = [];
     const tex = new THREE.Texture({ width: 4096, height: 2048 } as unknown as HTMLImageElement);
     const { mesh } = marsLayer((url, ok) => { urls.push(url); ok(tex); });
-    expect(urls).toEqual(['/textures/mars.jpg']);
+    expect(urls).toEqual(['MARS']);
     const mat = mesh.material as THREE.ShaderMaterial;
     expect(mat.uniforms.uTex.value).toBe(tex);
     expect(mat.uniforms.uHasTex.value).toBe(1);

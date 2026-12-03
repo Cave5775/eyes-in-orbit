@@ -10,7 +10,7 @@ import type { PickedOrbit } from '../lib/minor-planets';
 import { MINOR_PLANET_PROBE, MinorPlanetLayer } from './minor-planets';
 import { modelViewDirection } from '../lib/attitude';
 import { bodyPickScan, gatherWithBodies } from '../lib/body-scene';
-import { selectedBodyEntityId } from '../lib/body-textures';
+import { mapRetryDelayMs, selectedBodyEntityId } from '../lib/body-textures';
 import { DIM } from '../lib/dim';
 import { orbitPeriodSec } from '../lib/orbit';
 import { orbitLines, type OrbitRole } from '../lib/orbit-lines';
@@ -41,6 +41,7 @@ import { createAtmosphereMaterial, createEarthMaterial, createPointMaterial, cre
 import { GLYPH_ID, POINT_SIZE, readPalette, type Palette } from './palette';
 import type { DetailView } from '../lib/earth-detail';
 import { CelestialLayer } from './celestial';
+import { bodyTextureLoader, decodeBodyTexture } from './body-texture-load';
 import { EarthDetail, type DetailStats } from './earth-detail';
 import { SurfacePatch, type PatchStats } from './surface-patch';
 import { EntityOverlay } from './overlays';
@@ -118,6 +119,8 @@ export interface SceneCallbacks {
   onFirstPersonChange?(id: string | null): void;
   /** Address of a Mars map tile (scene/surface-patch.ts), or null when there is none; default the server route. */
   tileUrl?(layer: MmgisLayer, z: number, x: number, y: number): string | null;
+  /** The bytes of a body's map (Api `bodyTexture`: `EARTH`, `MOON`, `MARS`, ...), or null; without it every body keeps its procedural look. */
+  bodyTexture?(bodyId: string, preview?: boolean): Promise<ArrayBuffer | null>;
 }
 
 /** What the page tells the scene about the query and the selection (see `SceneController.setView`). */
@@ -381,6 +384,8 @@ export class SceneController {
   private fps = 60;
   private lastFrame = performance.now();
   private disposed = false;
+  private earthRetry: ReturnType<typeof setTimeout> | undefined;
+  private earthFailures = 0;
   /** the animation loop is running (resize may redraw synchronously) */
   private started = false;
   private ro: ResizeObserver;
@@ -468,6 +473,7 @@ export class SceneController {
       maxTextureSize: () => this.renderer.capabilities.maxTextureSize,
       maxAnisotropy: () => this.renderer.capabilities.getMaxAnisotropy(),
       pointMaterial: this.pointMat,
+      loadTexture: bodyTextureLoader((id) => this.cb.bodyTexture?.(id) ?? Promise.resolve(null)),
     });
     this.patch = new SurfacePatch(this.scene, (l, z, x, y) => (this.cb.tileUrl ? this.cb.tileUrl(l, z, x, y) : mmgisTileUrlFor(l, z, x, y)), Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
 
@@ -1458,6 +1464,7 @@ export class SceneController {
 
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.earthRetry);
     this.renderer.setAnimationLoop(null);
     this.ro.disconnect();
     this.cleanup.forEach((fn) => fn());
@@ -1497,12 +1504,14 @@ export class SceneController {
   }
 
   /**
-   * Earth map: the single high-resolution file (`npm run assets`, 8192 px) when it exists, else the procedural shading
-   * stays (there is no lower-resolution fallback; close views use the streamed DETAIL tiles). A map wider than the GPU's
-   * maximum texture size is scaled down to that size rather than dropped, so a small GPU still gets the best map it can
-   * hold. A missing file shows up as a failed load (the dev server answers with its HTML page).
+   * Earth map: the 8192 x 4096 base map the data engine streams from NASA GIBS on the first run and keeps in the browser (Api
+   * `bodyTexture('EARTH')`, engine/textures.ts), asked for at startup; the procedural shading stays until it has arrived and when it
+   * cannot be had (offline on a first run), and then it is asked for again after `mapRetryDelayMs` (a handful of times, then it
+   * waits for a reload). A map wider than the GPU's maximum texture size is scaled down to that size rather than dropped, so a
+   * small GPU still gets the best map it can hold. Close views add the streamed DETAIL tiles.
    */
   private loadEarthTexture(): void {
+    if (this.disposed) return;
     const max = this.renderer.capabilities.maxTextureSize;
     const apply = (tex: THREE.Texture) => {
       tex.colorSpace = THREE.NoColorSpace;
@@ -1511,13 +1520,32 @@ export class SceneController {
       this.earthMat.uniforms.uTex.value = tex;
       this.earthMat.uniforms.uHasTex.value = 1;
     };
-    new THREE.TextureLoader().load(
-      '/textures/earth-hires.jpg',
-      (tex) => {
-        if (this.disposed) return tex.dispose();
-        const img = tex.image as HTMLImageElement;
+    const failed = (why: string) => {
+      if (this.disposed) return;
+      console.info(`[earth] map not available (${why}): procedural Earth`);
+      if (++this.earthFailures > 4) return;
+      this.earthRetry = setTimeout(() => this.loadEarthTexture(), mapRetryDelayMs(this.earthFailures));
+    };
+    // a first run: the 2048 px stand-in fills the wait for the 8192 render (about 20 s); once stored, the engine answers it with null
+    let full = false;
+    (this.cb.bodyTexture?.('EARTH', true) ?? Promise.resolve(null))
+      .then((bytes) => (bytes ? decodeBodyTexture(bytes) : null))
+      .then((tex) => {
+        if (!tex) return;
+        if (this.disposed || full) return tex.dispose();
+        console.info('[earth] using the 2048 px preview until the full map has arrived');
+        apply(tex);
+      }, () => undefined);
+    (this.cb.bodyTexture?.('EARTH') ?? Promise.resolve(null))
+      .then((bytes) => (bytes ? decodeBodyTexture(bytes) : null))
+      .then((tex) => {
+        if (this.disposed) return tex?.dispose();
+        if (!tex) return failed('none yet');
+        full = true;
+        this.earthFailures = 0;
+        const img = tex.image as ImageBitmap;
         if (img.width <= max) {
-          console.info(`[earth] using earth-hires.jpg (${img.width} x ${img.height})`);
+          console.info(`[earth] using the GIBS base map (${img.width} x ${img.height})`);
           return apply(tex);
         }
         // too wide for this GPU: scale down to the limit (keeping the aspect ratio) instead of dropping the map
@@ -1526,12 +1554,11 @@ export class SceneController {
         canvas.height = Math.max(1, Math.round((max * img.height) / img.width));
         canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
         tex.dispose();
-        console.info(`[earth] using earth-hires.jpg scaled from ${img.width} to ${max} px (GPU texture limit)`);
-        apply(new THREE.CanvasTexture(canvas));
-      },
-      undefined,
-      () => console.info('[earth] earth-hires.jpg is missing: procedural Earth (run npm run assets, then reload the page)'),
-    );
+        console.info(`[earth] using the GIBS base map scaled from ${img.width} to ${max} px (GPU texture limit)`);
+        const scaled = new THREE.CanvasTexture(canvas);
+        scaled.flipY = false; // the canvas holds the bitmap already flipped
+        apply(scaled);
+      }, (err) => failed(err instanceof Error ? err.message : String(err)));
   }
 
   // ------------------------------------------------------------------ point sets

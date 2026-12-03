@@ -23,7 +23,6 @@ You need **Node 24**.
 
 ```
 npm install
-npm run assets     # optional: surface maps for the Earth, Moon, Mars and 18 more planets, moons and dwarf planets
 npm run dev        # Vite dev server on :5173 (the relay for the few upstreams without CORS is mounted at /relay)
 ```
 
