@@ -2,6 +2,7 @@ import { hasTraverse, surfaceSiteOf, surfaceSiteRecords, type CredentialInfo, ty
 import type { Api } from '../api/types';
 import { rankEntities } from '../lib/filters';
 import { pageSlice } from '../lib/paging';
+import { TEXTURE_SOURCES, textureProblem } from '../engine/textures';
 import { mockArchiveImages } from './archive-images';
 import mmgis from './fixtures/mmgis-traverse.json';
 // trimmed real MMGIS map tiles (fixtures/mmgis-tiles/<mission>-<layer>-<z>-<x>-<y>.png): the mock's Mars surface patch near Perseverance
@@ -21,6 +22,33 @@ function mockTraverse(id: string, nowMs: number): RoverTraverse | null {
   const site = surfaceSiteOf(id);
   if (!hasTraverse(id) || !points || !site) return null;
   return { entityId: id, bodyId: site.bodyId, source: mmgis.source, fetchedAt: nowMs, stale: false, points };
+}
+
+const mockTextures = new Map<string, Promise<ArrayBuffer | null>>();
+
+/** A body's map or preview from the same sources as the engine (engine/textures.ts), without limiter or store; `null` when no rung gives a valid image. */
+function mockBodyTexture(id: string, preview: boolean): Promise<ArrayBuffer | null> {
+  const src = Object.hasOwn(TEXTURE_SOURCES, id) ? TEXTURE_SOURCES[id] : undefined;
+  const target = preview ? src?.preview && { urls: [src.preview.url], ...src.preview } : src;
+  if (!target) return Promise.resolve(null);
+  const key = `${id}:${preview}`;
+  let p = mockTextures.get(key);
+  if (!p) {
+    p = (async () => {
+      for (const url of target.urls) {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          if (!textureProblem(bytes, target)) return bytes.buffer as ArrayBuffer;
+        } catch { /* the next rung, or the procedural look */ }
+      }
+      mockTextures.delete(key); // a failure is asked again by the next caller
+      return null;
+    })();
+    mockTextures.set(key, p);
+  }
+  return p.then((b) => (b ? b.slice(0) : null));
 }
 
 /** Offline stand-in for the server: same shapes as the REST contract, synthesised in memory. */
@@ -45,8 +73,8 @@ export function createMockApi(nowMs = Date.now(), satCount = 2000): Api {
   return {
     minorPlanetIndex: async () => mockMinorPlanetIndex(nowMs),
     minorPlanetChunk: async (k) => mockMinorPlanetChunk(k),
-    // the mock has no map files: every body keeps its procedural look
-    bodyTexture: async () => null,
+    // no engine, no store: the maps come straight from their sources (once per body and session), so ?mock=1 still shows them; a failure is null
+    bodyTexture: (id, preview) => mockBodyTexture(id, !!preview),
     // the mock's sample is always "stored": nothing to download
     minorPlanetsStatus: async () => ({ state: 'ready', count: (await mockMinorPlanetIndex(nowMs)).count, fetchedAt: nowMs }),
     minorPlanetsDownload: async () => ({ state: 'ready', count: (await mockMinorPlanetIndex(nowMs)).count, fetchedAt: nowMs }),

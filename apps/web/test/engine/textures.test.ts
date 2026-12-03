@@ -117,6 +117,7 @@ describe('TextureService (engine store + guarded fetch)', () => {
     expect(a).toBeInstanceOf(ArrayBuffer);
     expect(new Uint8Array(a!)).toEqual(good());
     expect(h.urls).toEqual(['https://planetarymaps.usgs.gov/a']);
+    expect(h.fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal); // the 90 s cut, started when the request is sent
     expect(await h.store.blobInfo(textureKey('IO'))).toEqual({ fetchedAt: T0, ttlMs: TEXTURE_TTL_MS, bytes: 4000 });
     expect(TEXTURE_TTL_MS).toBe(180 * 86_400_000);
     expect(textureKey('IO')).toBe('texture:v1:IO');
@@ -146,13 +147,62 @@ describe('TextureService (engine store + guarded fetch)', () => {
     h.advance(TEXTURE_TTL_MS + 1);
     const newer = fakeJpeg(2048, 1024, 5000, 9);
     h.fetchMock.mockImplementationOnce(async () => new Response(newer, { status: 200 }));
+    // the stale map is served at once; the refresh runs in the background and the next call has the new one
+    expect(new Uint8Array((await h.svc.get('IO'))!)).toEqual(good());
+    await vi.waitFor(async () => expect((await h.store.blobInfo(textureKey('IO')))?.fetchedAt).toBe(h.now()));
+    expect(h.fetchMock).toHaveBeenCalledTimes(2);
     expect(new Uint8Array((await h.svc.get('IO'))!)).toEqual(newer);
     expect(h.fetchMock).toHaveBeenCalledTimes(2);
-    expect((await h.store.blobInfo(textureKey('IO')))?.fetchedAt).toBe(h.now());
 
     h.advance(TEXTURE_TTL_MS + 1);
     h.fetchMock.mockImplementationOnce(async () => new Response('busy', { status: 503 })).mockImplementationOnce(async () => new Response('busy', { status: 503 }));
     expect(new Uint8Array((await h.svc.get('IO'))!)).toEqual(newer); // stale copy, never null
+    await vi.waitFor(() => expect(h.fetchMock).toHaveBeenCalledTimes(4)); // both rungs tried in the background
+    expect(new Uint8Array((await h.svc.get('IO'))!)).toEqual(newer); // and the guard time keeps the next call from trying again
+    expect(h.fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('overlapping callers each get their own buffer: transferring one leaves the others usable', async () => {
+    const h = setup();
+    const [a, b, c] = await Promise.all([h.svc.get('IO'), h.svc.get('IO'), h.svc.get('IO')]);
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+    expect(new Set([a, b, c]).size).toBe(3);
+    structuredClone(a, { transfer: [a!] }); // what the worker's postMessage does
+    expect(a!.byteLength).toBe(0);
+    expect(new Uint8Array(b!)).toEqual(good());
+    structuredClone(b, { transfer: [b!] });
+    expect(new Uint8Array(c!)).toEqual(good());
+  });
+
+  it('one body failing with a 500 does not block the other maps of the source (a 500 is not a source-level backoff; a network error or 503 is)', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const other: TextureSource = { ...SRC, urls: ['https://planetarymaps.usgs.gov/other'] };
+    const f = vi.fn<typeof fetch>(async (u) => (String(u).endsWith('/other') ? new Response(good(), { status: 200 }) : new Response('boom', { status: 500 })));
+    let t = T0;
+    const store = new MemoryKv();
+    const limiter = new Limiter(store, { limits: LIMITS, now: () => t, sleep: async (ms) => { t += ms; } });
+    const svc = new TextureService({ store, limiter, fetch: f, now: () => t, sources: { IO: SRC, EUROPA: other } });
+    expect(await svc.get('IO')).toBeNull();
+    expect(await limiter.tryAcquire('usgs-maps', 'demand')).toMatchObject({ limited: true, kind: 'spacing' }); // only the 1.5 s gap, no block
+    expect(await svc.get('EUROPA')).toBeTruthy();
+    for (let i = 0; i < 4; i++) { // repeated 500s of one body never build a block either
+      t += FAILED_RETRY_MS + 1;
+      expect(await svc.get('IO')).toBeNull();
+    }
+    expect(await svc.get('EUROPA')).toBeTruthy();
+    const s = await limiter.state('usgs-maps');
+    expect(s.blockedUntil).toBeUndefined();
+    info.mockRestore();
+  });
+
+  it('a store that cannot write keeps the map for the session: a second call does not download again', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const h = setup();
+    vi.spyOn(h.store, 'putBlob').mockRejectedValue(new Error('quota'));
+    expect(await h.svc.get('IO')).toBeTruthy();
+    expect(await h.svc.get('IO')).toBeTruthy();
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 
   it('tries the next rung when one answers an error page or a preview, and stops at the first good one', async () => {

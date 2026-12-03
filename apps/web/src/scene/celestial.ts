@@ -14,6 +14,7 @@ import { EARTH_SYSTEM_DEPTH_KM, EARTH_SYSTEM_REACH_KM } from '../lib/disc-hide';
 import { isRegistryBody, refDisplay, refPositionEci, refRadiusKm } from '../lib/ref-body';
 import { createBodyMaterial, createMapMaterial, createRingGeometry, createRingMaterial } from './materials';
 import { MODEL_ASSETS, type LoadedGlb } from './models/glb';
+import { closeImage, releaseTexture } from './body-texture-load';
 
 /**
  * Bodies drawn with a map (streamed by the data engine, Api `bodyTexture`): a sphere of the body's equatorial radius (the flattening,
@@ -25,6 +26,9 @@ function eagerMap(bodyId: string, table: Readonly<Record<string, BodyTexture>>):
   const t = textureOf(bodyId, table);
   return t?.eager && defaultBodies.has(bodyId) ? { body: defaultBodies.get(bodyId) } : undefined;
 }
+
+/** How many times an eagerly loaded map (Mars, the Moon) is asked for again after a failure: 2, 4, 8, 16 and 30 min later. */
+export const EAGER_RETRIES = 5;
 
 /** What the layer needs from the renderer and the loader; the defaults are for tests (no GPU). */
 export interface MapEnv {
@@ -152,6 +156,8 @@ export class CelestialLayer {
   /** `list` without the bodies `applyScope` hid (what picking sees) */
   private shownList: Drawn[] = [];
   private moonMat: THREE.ShaderMaterial | null = null;
+  /** pending asks again of the eagerly loaded maps (`loadEager`) */
+  private eagerTimers = new Set<ReturnType<typeof setTimeout>>();
   private markers: Markers | null = null;
   /** 'texture' once the Moon map has loaded */
   mode: 'texture' | 'procedural' = 'procedural';
@@ -300,7 +306,7 @@ export class CelestialLayer {
       d.c = [m.r[0], m.r[1], m.r[2]];
       d.k = m.k;
     };
-    this.loadMoonTexture(mat);
+    this.loadMoonTexture(d, mat);
   }
 
   private buildSun(d: Drawn): void {
@@ -429,7 +435,7 @@ export class CelestialLayer {
     this.env.loadTexture(
       d.bodyId,
       (tex) => {
-        if (this.disposed || d.removed || !t.held || t.gen !== gen) return tex.dispose();
+        if (this.disposed || d.removed || !t.held || t.gen !== gen) return releaseTexture(tex);
         t.failures = 0;
         const map = this.fitTexture(tex, tag);
         t.tinted = t.mesh.material as THREE.Material;
@@ -535,16 +541,37 @@ export class CelestialLayer {
    */
   private loadMapTexture(d: Drawn, mesh: THREE.Mesh, sun: THREE.Vector3): void {
     const tag = d.bodyId.toLowerCase();
+    this.loadEager(d, (tex) => {
+      const map = this.fitTexture(tex, tag);
+      const tinted = mesh.material as THREE.Material;
+      mesh.material = createMapMaterial(sun, map);
+      tinted.dispose();
+    });
+  }
+
+  /**
+   * Asks for the map of a body that is built with it (Mars, the Moon) and applies it when it arrives. A map that could not be had is asked
+   * for again after `mapRetryDelayMs` (2 min, doubling to 30), at most `EAGER_RETRIES` times: the lazy bodies retry through `updateTextures`.
+   */
+  private loadEager(d: Drawn, apply: (tex: THREE.Texture) => void, failures = 0): void {
+    const tag = d.bodyId.toLowerCase();
     this.env.loadTexture(
       d.bodyId,
       (tex) => {
-        if (this.disposed || d.removed) return tex.dispose();
-        const map = this.fitTexture(tex, tag);
-        const tinted = mesh.material as THREE.Material;
-        mesh.material = createMapMaterial(sun, map);
-        tinted.dispose();
+        if (this.disposed || d.removed) return releaseTexture(tex);
+        apply(tex);
       },
-      () => console.info(`[${tag}] map not available: tinted ${d.bodyId === 'MARS' ? 'Mars' : 'sphere'}`),
+      () => {
+        if (this.disposed || d.removed) return;
+        if (failures >= EAGER_RETRIES) return console.info(`[${tag}] map not available: procedural look until the page is reloaded`);
+        const delay = mapRetryDelayMs(failures + 1);
+        console.info(`[${tag}] map not available: procedural look (asking again in ${Math.round(delay / 60_000)} min)`);
+        const id = setTimeout(() => {
+          this.eagerTimers.delete(id);
+          if (!this.disposed && !d.removed) this.loadEager(d, apply, failures + 1);
+        }, delay);
+        this.eagerTimers.add(id);
+      },
     );
   }
 
@@ -559,6 +586,7 @@ export class CelestialLayer {
       canvas.width = fit.width;
       canvas.height = fit.height;
       canvas.getContext('2d')?.drawImage(img as CanvasImageSource, 0, 0, fit.width, fit.height);
+      closeImage(tex);
       tex.dispose();
       map = new THREE.CanvasTexture(canvas);
       map.flipY = tex.flipY; // the canvas holds the pixels as the source texture does
@@ -569,19 +597,15 @@ export class CelestialLayer {
     return map;
   }
 
-  private loadMoonTexture(mat: THREE.ShaderMaterial): void {
-    this.env.loadTexture(
-      'MOON',
-      (tex) => {
-        if (this.disposed || this.moonMat !== mat) return tex.dispose();
-        tex.colorSpace = THREE.NoColorSpace;
-        tex.anisotropy = Math.min(8, this.env.maxAnisotropy());
-        mat.uniforms.uTex.value = tex;
-        mat.uniforms.uHasTex.value = 1;
-        this.mode = 'texture';
-      },
-      () => undefined, // no map: procedural shading stays
-    );
+  private loadMoonTexture(d: Drawn, mat: THREE.ShaderMaterial): void {
+    this.loadEager(d, (tex) => {
+      if (this.moonMat !== mat) return releaseTexture(tex);
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.anisotropy = Math.min(8, this.env.maxAnisotropy());
+      mat.uniforms.uTex.value = tex;
+      mat.uniforms.uHasTex.value = 1;
+      this.mode = 'texture';
+    });
   }
 
   /**
@@ -646,6 +670,8 @@ export class CelestialLayer {
 
   dispose(): void {
     this.disposed = true;
+    this.eagerTimers.forEach(clearTimeout);
+    this.eagerTimers.clear();
     this.disposeMarkers();
     for (const d of this.drawn.values()) {
       if (d.tex) {

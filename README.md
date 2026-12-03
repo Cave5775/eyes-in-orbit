@@ -73,7 +73,7 @@ An npm workspaces monorepo:
 
 ## Credits
 
-Earth imagery: NASA Blue Marble and NASA GIBS. Moon: three.js example texture from NASA LRO imagery. Mars: USGS Astrogeology / NASA Viking MDIM 2.1. Other planets, moons and dwarf planets: USGS Astrogeology planetary WMS (MESSENGER, Magellan, Galileo, Voyager, Cassini, Dawn, New Horizons) and, for Jupiter, the NASA/JPL/Space Science Institute Cassini cylindrical map (PIA07782). Maps are downloaded by `npm run assets` and not committed. Sky view: [Aladin Lite](https://aladin.cds.unistra.fr/AladinLite/) and the HiPS surveys served by the CDS, Strasbourg (loaded from a CDN when the Sky view is started).
+Earth imagery: NASA Blue Marble and NASA GIBS. Moon: three.js example texture from NASA LRO imagery. Mars: USGS Astrogeology / NASA Viking MDIM 2.1. Other planets, moons and dwarf planets: USGS Astrogeology planetary WMS (MESSENGER, Magellan, Galileo, Voyager, Cassini, Dawn, New Horizons) and, for Jupiter, the NASA/JPL/Space Science Institute Cassini cylindrical map (PIA07782). Maps are streamed by the browser on first use and cached in IndexedDB; none is committed. Sky view: [Aladin Lite](https://aladin.cds.unistra.fr/AladinLite/) and the HiPS surveys served by the CDS, Strasbourg (loaded from a CDN when the Sky view is started).
 
 ## License
 

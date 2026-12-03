@@ -186,6 +186,10 @@ export interface TextureServiceOptions {
 export class TextureService {
   private inflight = new Map<string, Promise<ArrayBuffer | null>>();
   private failedAt = new Map<string, number>();
+  /** bodies whose stale map is being refreshed in the background */
+  private refreshing = new Set<string>();
+  /** maps that could not be written to the store (a full disk): kept for the session so a re-hold does not download them again */
+  private session = new Map<string, Uint8Array>();
   private now: () => number;
   private table: Readonly<Record<string, TextureSource>>;
 
@@ -194,13 +198,18 @@ export class TextureService {
     this.table = o.sources ?? TEXTURE_SOURCES;
   }
 
-  /** The JPEG bytes of the body's map (alone in their buffer, so they can be handed over), or null: unknown body, offline without a copy, a failed or limited request. */
-  get(bodyId: string): Promise<ArrayBuffer | null> {
-    const pending = this.inflight.get(bodyId);
-    if (pending) return pending;
-    const p = this.load(bodyId).finally(() => this.inflight.delete(bodyId));
-    this.inflight.set(bodyId, p);
-    return p;
+  /**
+   * The JPEG bytes of the body's map (alone in their buffer, so they can be handed over), or null: unknown body, offline without a copy,
+   * a failed or limited request. Callers that overlap share one load but each gets its own buffer: the first transfer detaches only its own.
+   */
+  async get(bodyId: string): Promise<ArrayBuffer | null> {
+    let p = this.inflight.get(bodyId);
+    if (!p) {
+      p = this.load(bodyId).finally(() => this.inflight.delete(bodyId));
+      this.inflight.set(bodyId, p);
+    }
+    const bytes = await p;
+    return bytes ? bytes.slice(0) : null;
   }
 
   /**
@@ -227,25 +236,45 @@ export class TextureService {
     } catch (err) {
       console.warn(`[textures] could not read ${key}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    const stale = row && !isFresh(row, this.now());
-    if (row && (!stale || this.o.offline)) return exact(row.data);
-    const failed = this.failedAt.get(bodyId);
-    if (failed !== undefined && this.now() - failed < FAILED_RETRY_MS) return row ? exact(row.data) : null;
-    if (this.o.offline) return null;
+    if (row) {
+      // a stale map is still the map: served at once, refreshed in the background (a failed refresh keeps it)
+      if (!isFresh(row, this.now()) && !this.o.offline && !this.refreshing.has(bodyId) && !this.guarded(bodyId)) {
+        this.refreshing.add(bodyId);
+        void this.stream(bodyId, src).finally(() => this.refreshing.delete(bodyId));
+      }
+      return exact(row.data);
+    }
+    const kept = this.session.get(bodyId);
+    if (kept) return exact(kept);
+    if (this.guarded(bodyId) || this.o.offline) return null;
+    const bytes = await this.stream(bodyId, src);
+    return bytes ? exact(bytes) : null;
+  }
 
+  /** a body that failed lately is not asked for again for `FAILED_RETRY_MS` (on top of the limiter's blocks) */
+  private guarded(bodyId: string): boolean {
+    const failed = this.failedAt.get(bodyId);
+    return failed !== undefined && this.now() - failed < FAILED_RETRY_MS;
+  }
+
+  /** Download the map and store it. A failure starts the guard time; a store that cannot take it keeps the bytes for the session. */
+  private async stream(bodyId: string, src: TextureSource): Promise<Uint8Array | null> {
     const bytes = await this.download(bodyId, src);
     if (!bytes) {
       this.failedAt.set(bodyId, this.now());
-      return row ? exact(row.data) : null; // a failed refresh keeps the old map
+      return null;
     }
     this.failedAt.delete(bodyId);
+    const key = textureKey(bodyId);
     try {
       await this.o.store.putBlob(key, bytes, TEXTURE_TTL_MS, this.now());
+      this.session.delete(bodyId);
     } catch (err) {
-      // a full disk must not lose a map that was just paid for: it is served, and asked for again next session
+      // a full disk must not lose a map that was just paid for: it is served for this session and asked for again next session
+      this.session.set(bodyId, bytes);
       console.warn(`[textures] could not store ${key}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    return exact(bytes);
+    return bytes;
   }
 
   /** The first rung that answers a valid map; null when none does (the limiter has recorded each answer). A limit stops the ladder: nothing more is sent. */
@@ -253,8 +282,8 @@ export class TextureService {
     for (const url of src.urls) {
       try {
         const r = await guardedFetch(this.o.limiter, src.source, url, {
-          headers: { accept: 'image/jpeg,image/*;q=0.8' }, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-        }, { mode: 'demand', waitMs: QUEUE_WAIT_MS, fetch: this.o.fetch });
+          headers: { accept: 'image/jpeg,image/*;q=0.8' },
+        }, { mode: 'demand', waitMs: QUEUE_WAIT_MS, timeoutMs: DOWNLOAD_TIMEOUT_MS, fetch: this.o.fetch });
         if ('limited' in r) {
           console.info(`[textures] ${bodyId}: not requested (${new LimitedError(src.source, r.retryAt, r.reason, r.kind, r.blockKind).message})`);
           return null;

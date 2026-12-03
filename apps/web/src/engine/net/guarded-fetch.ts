@@ -16,6 +16,8 @@ export interface GuardOptions {
   upstreams?: UpstreamTable;
   /** absolute app root for relative relay bases and static paths (default the one set by `setAppBase`) */
   appBase?: string;
+  /** the request (and the reading of its body) is cut after this long, counted from the moment it is sent, not from the wait for the limiter's spacing gap */
+  timeoutMs?: number;
   /** whether the browser reports a network (default `navigator.onLine`); offline, a fetch TypeError is never an answer */
   online?: () => boolean;
 }
@@ -54,7 +56,7 @@ export async function guardedFetch(
   const host = hostOf(url);
   let response: Response;
   try {
-    response = await doFetch(target, init);
+    response = await doFetch(target, opts.timeoutMs ? { ...init, signal: AbortSignal.timeout(opts.timeoutMs) } : init);
   } catch (err) {
     const opaque = err instanceof TypeError && !!limiter.limitOf(source)?.opaqueIsAnswer && (opts.online ?? defaultOnline)();
     await reportSafely(limiter, source, { networkError: !opaque, opaque, host, upstream: upstream.kind });

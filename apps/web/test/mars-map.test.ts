@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { MARS, MOON, bodyEntityRecords, bodyStateEci, convert, iauAngles, inertialToFixedMatrix, mulMV, precessDir, type Vec3 } from '@eio/core';
 import { bodyFixedToInertial, fitMapSize, poleDirection } from '../src/lib/body-map';
-import { CelestialLayer, createMapSphere, type MapEnv } from '../src/scene/celestial';
+import { CelestialLayer, EAGER_RETRIES, createMapSphere, type MapEnv } from '../src/scene/celestial';
+import { mapRetryDelayMs } from '../src/lib/body-textures';
 
 const T0 = Date.UTC(2026, 9, 25, 12, 0, 0);
 const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -160,6 +161,51 @@ describe('Mars in the celestial layer', () => {
     expect(mat.uniforms.uTex.value).toBe(tex);
     expect(mat.uniforms.uHasTex.value).toBe(1);
     expect(tex.colorSpace).toBe(THREE.NoColorSpace);
+  });
+
+  it('asks again after a failed load: 2 min, then 4, doubling, a bounded number of times, and never after the layer is disposed', () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      let asked = 0;
+      const { layer } = marsLayer((_id, _ok, fail) => { asked++; fail(); });
+      expect(asked).toBe(1);
+      vi.advanceTimersByTime(mapRetryDelayMs(1) - 1);
+      expect(asked).toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(asked).toBe(2);
+      vi.advanceTimersByTime(mapRetryDelayMs(2) - 1);
+      expect(asked).toBe(2);
+      vi.advanceTimersByTime(1);
+      expect(asked).toBe(3);
+      vi.advanceTimersByTime(24 * 3_600_000); // the rest of the tries, then silence
+      expect(asked).toBe(1 + EAGER_RETRIES);
+      vi.advanceTimersByTime(24 * 3_600_000);
+      expect(asked).toBe(1 + EAGER_RETRIES);
+      void layer;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a retry that succeeds applies the map; a layer disposed while waiting asks no more', () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      const tex = new THREE.Texture({ width: 4096, height: 2048 } as unknown as HTMLImageElement);
+      let asked = 0;
+      const first = marsLayer((_id, ok, fail) => { asked++; asked === 1 ? fail() : ok(tex); });
+      vi.advanceTimersByTime(mapRetryDelayMs(1));
+      expect(asked).toBe(2);
+      expect((first.mesh.material as THREE.ShaderMaterial).uniforms.uTex.value).toBe(tex);
+      let asked2 = 0;
+      const second = marsLayer((_id, _ok, fail) => { asked2++; fail(); });
+      second.layer.dispose();
+      vi.advanceTimersByTime(24 * 3_600_000);
+      expect(asked2).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('drops a map that arrives after Mars left the layer', () => {

@@ -41,7 +41,7 @@ import { createAtmosphereMaterial, createEarthMaterial, createPointMaterial, cre
 import { GLYPH_ID, POINT_SIZE, readPalette, type Palette } from './palette';
 import type { DetailView } from '../lib/earth-detail';
 import { CelestialLayer } from './celestial';
-import { bodyTextureLoader, decodeBodyTexture } from './body-texture-load';
+import { bodyTextureLoader, closeImage, decodeBodyTexture, releaseTexture } from './body-texture-load';
 import { EarthDetail, type DetailStats } from './earth-detail';
 import { SurfacePatch, type PatchStats } from './surface-patch';
 import { EntityOverlay } from './overlays';
@@ -80,6 +80,15 @@ export interface PathLabel {
   /** CSS pixels inside the scene container */
   x: number;
   y: number;
+}
+
+/** What `SceneController.earthBaseMap` reports. */
+export interface EarthBaseMap {
+  widthPx: number;
+  /** km per texel along the equator (circumference / width) */
+  kmPerTexel: number;
+  /** the 2048 px stand-in, not yet the full map */
+  preview: boolean;
 }
 
 export interface SceneCallbacks {
@@ -386,6 +395,7 @@ export class SceneController {
   private disposed = false;
   private earthRetry: ReturnType<typeof setTimeout> | undefined;
   private earthFailures = 0;
+  private earthMap: EarthBaseMap | null = null;
   /** the animation loop is running (resize may redraw synchronously) */
   private started = false;
   private ro: ResizeObserver;
@@ -1508,44 +1518,53 @@ export class SceneController {
    * `bodyTexture('EARTH')`, engine/textures.ts), asked for at startup; the procedural shading stays until it has arrived and when it
    * cannot be had (offline on a first run), and then it is asked for again after `mapRetryDelayMs` (a handful of times, then it
    * waits for a reload). A map wider than the GPU's maximum texture size is scaled down to that size rather than dropped, so a
-   * small GPU still gets the best map it can hold. Close views add the streamed DETAIL tiles.
+   * small GPU still gets the best map it can hold. Close views add the streamed DETAIL tiles. The preview is only asked for on the first
+   * attempt (a retry is the full map alone), so the retries stay far under the `gibs-basemap` hourly cap.
    */
-  private loadEarthTexture(): void {
+  private loadEarthTexture(retry = false): void {
     if (this.disposed) return;
     const max = this.renderer.capabilities.maxTextureSize;
     const apply = (tex: THREE.Texture) => {
       tex.colorSpace = THREE.NoColorSpace;
       tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-      this.earthMat.uniforms.uTex.value?.dispose?.();
+      const old = this.earthMat.uniforms.uTex.value as THREE.Texture | null | undefined;
+      if (old) releaseTexture(old);
       this.earthMat.uniforms.uTex.value = tex;
       this.earthMat.uniforms.uHasTex.value = 1;
+    };
+    const note = (widthPx: number, preview: boolean) => {
+      this.earthMap = { widthPx, kmPerTexel: (2 * Math.PI * EARTH.radiusKm) / widthPx, preview };
     };
     const failed = (why: string) => {
       if (this.disposed) return;
       console.info(`[earth] map not available (${why}): procedural Earth`);
       if (++this.earthFailures > 4) return;
-      this.earthRetry = setTimeout(() => this.loadEarthTexture(), mapRetryDelayMs(this.earthFailures));
+      this.earthRetry = setTimeout(() => this.loadEarthTexture(true), mapRetryDelayMs(this.earthFailures));
     };
     // a first run: the 2048 px stand-in fills the wait for the 8192 render (about 20 s); once stored, the engine answers it with null
     let full = false;
-    (this.cb.bodyTexture?.('EARTH', true) ?? Promise.resolve(null))
-      .then((bytes) => (bytes ? decodeBodyTexture(bytes) : null))
-      .then((tex) => {
-        if (!tex) return;
-        if (this.disposed || full) return tex.dispose();
-        console.info('[earth] using the 2048 px preview until the full map has arrived');
-        apply(tex);
-      }, () => undefined);
+    if (!retry) {
+      (this.cb.bodyTexture?.('EARTH', true) ?? Promise.resolve(null))
+        .then((bytes) => (bytes ? decodeBodyTexture(bytes) : null))
+        .then((tex) => {
+          if (!tex) return;
+          if (this.disposed || full) return releaseTexture(tex);
+          console.info('[earth] using the 2048 px preview until the full map has arrived');
+          note((tex.image as ImageBitmap).width, true);
+          apply(tex);
+        }, () => undefined);
+    }
     (this.cb.bodyTexture?.('EARTH') ?? Promise.resolve(null))
       .then((bytes) => (bytes ? decodeBodyTexture(bytes) : null))
       .then((tex) => {
-        if (this.disposed) return tex?.dispose();
+        if (this.disposed) return tex ? releaseTexture(tex) : undefined;
         if (!tex) return failed('none yet');
         full = true;
         this.earthFailures = 0;
         const img = tex.image as ImageBitmap;
         if (img.width <= max) {
           console.info(`[earth] using the GIBS base map (${img.width} x ${img.height})`);
+          note(img.width, false);
           return apply(tex);
         }
         // too wide for this GPU: scale down to the limit (keeping the aspect ratio) instead of dropping the map
@@ -1553,12 +1572,23 @@ export class SceneController {
         canvas.width = max;
         canvas.height = Math.max(1, Math.round((max * img.height) / img.width));
         canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
+        closeImage(tex);
         tex.dispose();
+        note(canvas.width, false);
         console.info(`[earth] using the GIBS base map scaled from ${img.width} to ${max} px (GPU texture limit)`);
         const scaled = new THREE.CanvasTexture(canvas);
         scaled.flipY = false; // the canvas holds the bitmap already flipped
         apply(scaled);
       }, (err) => failed(err instanceof Error ? err.message : String(err)));
+  }
+
+  /**
+   * The Earth base map as drawn: its width in texels after any downscale to the GPU's texture limit, the size of a texel at the equator,
+   * and whether it is still the 2048 px first-run preview. Null until a map has arrived (the procedural Earth). The close-up tile layer
+   * reads it to decide where its tiles start to beat the base map.
+   */
+  earthBaseMap(): Readonly<EarthBaseMap> | null {
+    return this.earthMap;
   }
 
   // ------------------------------------------------------------------ point sets

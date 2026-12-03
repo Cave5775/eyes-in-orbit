@@ -183,6 +183,13 @@ describe('minor planets are opt-in', () => {
     expect((await h.kv.blobInfo('texture:v1:MOON'))?.bytes).toBe(200_000);
     expect(new Uint8Array(await h.rpc('bodyTexture', 'MOON')).length).toBe(200_000);
     expect(urls).toHaveLength(1);
+    // two calls at once: each answer owns its buffer (the first transfer must not detach the second's)
+    const [x, y]: ArrayBuffer[] = await Promise.all([h.rpc('bodyTexture', 'MOON'), h.rpc('bodyTexture', 'MOON')]);
+    expect(x).not.toBe(y);
+    const sent = h.posted.filter((p) => p.msg.kind === 'result' && p.transfer?.length).slice(-2);
+    expect(sent).toHaveLength(2);
+    expect(sent[0].transfer![0]).not.toBe(sent[1].transfer![0]);
+    for (const p of sent) expect((p.msg as { value: unknown }).value).toBe(p.transfer![0]);
     await h.service.stop();
   });
 
