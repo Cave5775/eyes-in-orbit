@@ -2,6 +2,7 @@ import { hasTraverse, surfaceSiteOf, surfaceSiteRecords, type CredentialInfo, ty
 import type { Api } from '../api/types';
 import { rankEntities } from '../lib/filters';
 import { pageSlice } from '../lib/paging';
+import { gibsTileUrl, isGibsTile } from '../lib/earth-detail';
 import { mockArchiveImages } from './archive-images';
 import mmgis from './fixtures/mmgis-traverse.json';
 // trimmed real MMGIS map tiles (fixtures/mmgis-tiles/<mission>-<layer>-<z>-<x>-<y>.png): the mock's Mars surface patch near Perseverance
@@ -98,6 +99,14 @@ export function createMockApi(nowMs = Date.now(), satCount = 2000): Api {
     health: async () => ({ serverTime: Date.now(), entityCount: entities.length, connectors: mockHealth(Date.now()) }),
     traverse: async (entityId) => mockTraverse(entityId, nowMs),
     mapTile: (layer, z, x, y) => MOCK_TILES[`${layer.mission}-${layer.id}-${z}-${x}-${y}`.toUpperCase()] ?? null,
+    // the mock has no engine and no store: the Mars fixtures above, and the Earth close-up straight from GIBS (as the page did before the engine kept tiles)
+    tile: async (ref) => {
+      const url = ref.kind === 'mmgis' ? MOCK_TILES[`${ref.mission}-${ref.layer}-${ref.z}-${ref.x}-${ref.y}`.toUpperCase()] : isGibsTile(ref.z, ref.x, ref.y) ? gibsTileUrl(ref) : undefined;
+      if (!url) throw new Error('no such mock tile');
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return { bytes: new Uint8Array(await res.arrayBuffer()), type: res.headers.get('content-type') ?? 'image/png' };
+    },
     ascent: async (launchId) => {
       const launch = launches.find((l) => l.id === launchId);
       return launch ? mockAscentSeries(launch) : null;

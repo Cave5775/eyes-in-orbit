@@ -31,6 +31,7 @@ import { Scheduler, type Connector } from '../engine/scheduler';
 import { EntitySearch } from '../engine/search';
 import { PRUNE_KEEP_PREFIXES, PRUNE_MAX_AGE_MS, openKv, readOnlyKv, type KvStore } from '../engine/store';
 import { TelemetryService } from '../engine/telemetry';
+import { TileService } from '../engine/tiles';
 import {
   HEALTH_THROTTLE_MS, MAX_TOPICS, RPC_METHODS, type FromWorker, type RpcError, type RpcMethod, type ToWorker, type WorkerEvent,
 } from './data.protocol';
@@ -110,6 +111,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
   let archive!: ArchiveImagesService;
   let telemetry!: TelemetryService;
   let http!: Http;
+  let tiles!: TileService;
   let limiter!: Limiter;
   const search = new EntitySearch(hub);
 
@@ -250,6 +252,12 @@ export function createDataService(opts: DataServiceOptions): DataService {
         const bytes = await minorPlanetChunk(Number(a[0]));
         return { value: bytes, transfer: [bytes.buffer as ArrayBuffer] };
       }
+      case 'tile': {
+        const t = await tiles.get(a[0]);
+        // a copy of its own (two callers may share one download), handed over without a second copy
+        const d = t.bytes.slice();
+        return { value: { bytes: d, type: t.type }, transfer: [d.buffer as ArrayBuffer] };
+      }
       case 'minorPlanetsStatus': return { value: mpRun ? mp : await mpStored() };
       case 'minorPlanetsDownload': return { value: await minorPlanetsDownload(a[0]) };
       case 'minorPlanetsCancel':
@@ -315,6 +323,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
         } catch { /* a closed channel: the other tabs pick the change up at their next run */ }
       },
     });
+    tiles = new TileService({ store: kv, limiter, fetch: opts.fetch, offline: config.offline });
     describe = new DescribeService({ store: kv, http, config, hub, credentials });
     archive = new ArchiveImagesService({ store: kv, http });
     telemetry = new TelemetryService({ hub, store: kv, refresh: () => { syncLaunchEntities(hub); hub.flush(); } });

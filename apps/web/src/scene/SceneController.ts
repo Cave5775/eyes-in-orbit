@@ -42,6 +42,7 @@ import { GLYPH_ID, POINT_SIZE, readPalette, type Palette } from './palette';
 import type { DetailView } from '../lib/earth-detail';
 import { CelestialLayer } from './celestial';
 import { EarthDetail, type DetailStats } from './earth-detail';
+import type { TileData, TileRef } from '../engine/tiles';
 import { SurfacePatch, type PatchStats } from './surface-patch';
 import { EntityOverlay } from './overlays';
 import { PathOverlay, TraverseOverlay, type PathStatus } from './PathOverlay';
@@ -118,6 +119,8 @@ export interface SceneCallbacks {
   onFirstPersonChange?(id: string | null): void;
   /** Address of a Mars map tile (scene/surface-patch.ts), or null when there is none; default the server route. */
   tileUrl?(layer: MmgisLayer, z: number, x: number, y: number): string | null;
+  /** Bytes of a close-up tile (Earth GIBS, Mars MMGIS) from the data engine's store; without it the images load straight from NASA. */
+  tileBytes?(ref: TileRef): Promise<TileData>;
 }
 
 /** What the page tells the scene about the query and the selection (see `SceneController.setView`). */
@@ -242,7 +245,7 @@ export class SceneController {
   private frameCentre: Centre = EARTH_CENTRE;
   private frameLocked = false;
   private earthMat: THREE.ShaderMaterial;
-  private detail = new EarthDetail();
+  private detail!: EarthDetail;
   private lastDetailAt = 0;
   private detailDir = new THREE.Vector3();
   /** NASA's rover-map mosaics laid on Mars near Jezero and Gale (scene/surface-patch.ts), placed like the traverse */
@@ -452,7 +455,7 @@ export class SceneController {
     const eg = new THREE.SphereGeometry(RE, 512, 256);
     eg.rotateX(Math.PI / 2);
     this.earthMat = createEarthMaterial(this.sun, null);
-    this.detail.texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    this.detail = new EarthDetail(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()), this.cb.tileBytes ?? null);
     this.earthMat.uniforms.uDetail.value = this.detail.texture;
     this.earthMat.uniforms.uDetailBox.value = this.detail.box;
     const earth = new THREE.Mesh(eg, this.earthMat);
@@ -469,7 +472,7 @@ export class SceneController {
       maxAnisotropy: () => this.renderer.capabilities.getMaxAnisotropy(),
       pointMaterial: this.pointMat,
     });
-    this.patch = new SurfacePatch(this.scene, (l, z, x, y) => (this.cb.tileUrl ? this.cb.tileUrl(l, z, x, y) : mmgisTileUrlFor(l, z, x, y)), Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
+    this.patch = new SurfacePatch(this.scene, (l, z, x, y) => (this.cb.tileUrl ? this.cb.tileUrl(l, z, x, y) : mmgisTileUrlFor(l, z, x, y)), Math.min(8, this.renderer.capabilities.getMaxAnisotropy()), this.cb.tileBytes ?? null);
 
     this.sats = makePointSet(0, this.pointMat);
     this.dyn = makePointSet(0, this.pointMat);

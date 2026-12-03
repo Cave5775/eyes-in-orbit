@@ -102,7 +102,7 @@ export const LIMITS: Record<string, SourceLimit> = {
     minSpacingMs: 1000, perMinute: 10, perHour: 200,
     blockOn: { 429: 5 * MIN },
   },
-  // 4 at a time is the ImageryCache queue; the rate is 5 per second
+  // the close-up Earth tiles (engine/tiles.ts, 4 at a time): the rate is 5 per second; a tile is downloaded once per 30 days (blob store)
   gibs: {
     label: 'NASA GIBS imagery', policy: 'unpublished',
     minSpacingMs: 200, perHour: 1000, maxWaitMs: 1000,
@@ -121,7 +121,12 @@ export const LIMITS: Record<string, SourceLimit> = {
     blockOn: { 403: 6 * HOUR, 429: 3 * HOUR },
     backoff: { baseMs: 30 * MIN, maxMs: 12 * HOUR },
   },
-  // (the MMGIS map tiles are images the browser loads itself: no request of the engine, so no limit here)
+  // NASA MMGIS map tiles (engine/tiles.ts): small PNGs from the same S3 + CloudFront host, kept in the blob store; 4 at a time. They are direct, not relayed like the waypoint files above (the relay's allow-list has no tile path)
+  'mmgis-tiles': {
+    label: 'NASA MMGIS map tiles', policy: 'unpublished (NASA public data, https://github.com/NASA-AMMOS/MMGIS)',
+    minSpacingMs: 100, perHour: 3000, maxWaitMs: 1000,
+    blockOn: { 403: HOUR, 429: HOUR, 503: 15 * MIN },
+  },
   // Minor Planet Center MPCORB (engine/connectors/minor-planets.ts): one ~70 MB gz download a month (cache TTL 30 days, a HEAD
   // on Last-Modified decides whether it is needed), so 2 attempts an hour is far more than needed; 403/429/503 block for hours, failures back off from 1 h to 12 h
   mpcorb: {

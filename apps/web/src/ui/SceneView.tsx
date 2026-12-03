@@ -141,6 +141,7 @@ export function SceneView() {
         store.getState().removeEntities(r.evict);
       },
       tileUrl: (layer, z, x, y) => api.mapTile(layer, z, x, y),
+      tileBytes: (ref) => api.tile(ref),
       onPickMany: (ids, total, x, y) => {
         const ents = store.getState().entities;
         const items: PickItem[] = [];

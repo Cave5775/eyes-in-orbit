@@ -2,10 +2,15 @@ import * as THREE from 'three';
 import {
   ATLAS, TILE_PX, detailLevel, gibsTileUrl, nextWindow, windowBox, windowTiles, type DetailView, type DetailWindow,
 } from '../lib/earth-detail';
+import { revokeTileUrl, tileObjectUrl } from '../lib/tile-image';
+import type { TileData, TileRef } from '../engine/tiles';
+
+/** Where tile bytes come from: the data engine (`Api.tile`: its blob store, then NASA), or null for the image address straight from NASA. */
+export type TileSource = ((ref: TileRef) => Promise<TileData>) | null;
 
 /**
  * Streamed close-up Earth imagery. The base map is one 8192 px texture; when the camera is low enough that it would be
- * magnified, a window of 4 x 4 finer tiles (NASA GIBS Blue Marble, loaded straight from GIBS; GIBS answers `Cache-Control: no-store`, so the only cache is the Image elements kept here, MAX_IMAGES of them) is painted
+ * magnified, a window of 4 x 4 finer tiles (NASA GIBS Blue Marble, kept in the engine's blob store: see `engine/tiles.ts`; GIBS answers `Cache-Control: no-store`, so the browser's HTTP cache keeps nothing; the Image elements held here, MAX_IMAGES of them, are the first level) is painted
  * into a 2048 px atlas that the Earth shader blends over the base map. Tiles that have not arrived are transparent, so the
  * base map shows through until they do; a server without the route (or offline with nothing cached) just leaves the base map.
  */
@@ -41,7 +46,7 @@ export class EarthDetail {
   private dirty = false;
   private disposed = false;
 
-  constructor(maxAnisotropy = 8) {
+  constructor(maxAnisotropy = 8, private readonly source: TileSource = null) {
     this.canvas.width = this.canvas.height = ATLAS * TILE_PX;
     this.ctx = this.canvas.getContext('2d');
     this.texture = new THREE.CanvasTexture(this.canvas);
@@ -92,17 +97,31 @@ export class EarthDetail {
       const img = new Image();
       const tile: Tile = { state: 'loading', img, at: now, used: now };
       this.tiles.set(key, tile);
+      const fail = () => {
+        tile.state = 'failed';
+        tile.at = performance.now();
+      };
       img.onload = () => {
+        revokeTileUrl(img.src);
         if (this.disposed) return;
         tile.state = 'ready';
         this.dirty = true;
       };
       img.onerror = () => {
-        tile.state = 'failed';
-        tile.at = performance.now();
+        revokeTileUrl(img.src);
+        fail();
       };
-      img.crossOrigin = 'anonymous'; // GIBS sends Access-Control-Allow-Origin: *; the atlas canvas must stay usable by WebGL
-      img.src = gibsTileUrl(t);
+      if (this.source) {
+        // same-origin bytes from the engine: nothing to taint, and a tile it already holds costs no request
+        this.source({ kind: 'gibs', z: t.z, x: t.x, y: t.y }).then((d) => {
+          if (!this.disposed && this.tiles.get(key) === tile) img.src = tileObjectUrl(d);
+        }, () => {
+          if (this.tiles.get(key) === tile) fail();
+        });
+      } else {
+        img.crossOrigin = 'anonymous'; // GIBS sends Access-Control-Allow-Origin: *; the atlas canvas must stay usable by WebGL
+        img.src = gibsTileUrl(t);
+      }
     }
     this.evict(w);
   }

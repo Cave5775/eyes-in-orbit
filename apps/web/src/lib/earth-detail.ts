@@ -1,7 +1,7 @@
 /**
- * Close-up Earth detail: pure planning for the streamed imagery layer (see scene/earth-detail.ts and the server's
- * the imagery tile URLs). The base map is one 8192 px texture (4.9 km per texel); closer than about 5,000 km the camera
- * magnifies it, so a window of finer tiles is laid over it. Tiles are squares of 180 / 2^z degrees (2^(z+1) across,
+ * Close-up Earth detail: pure planning for the streamed imagery layer (scene/earth-detail.ts draws it, engine/tiles.ts keeps
+ * the tiles). The base map is one 8192 px texture (4.9 km per texel); once the camera magnifies it (from about 5,000 km on a
+ * typical canvas, see `detailLevel`) a window of finer tiles is laid over it. Tiles are squares of 180 / 2^z degrees (2^(z+1) across,
  * 2^z down, row 0 at the north pole), 512 px each, at levels 4 to 6 (2.4 to 0.6 km per pixel).
  */
 
@@ -72,9 +72,16 @@ export function kmPerScreenPx(v: Pick<DetailView, 'groundDistKm' | 'fovDeg' | 'v
 }
 
 /**
- * Tile level for a view: as fine as one tile pixel per screen pixel, but coarse enough that the view's footprint
- * spans at most FOOTPRINT_TILES tiles each way (the rest of the ATLAS leaves room to pan before the window moves).
- * Null when the base map is already as sharp as the screen needs (level below DETAIL_MIN_Z).
+ * Tile level for a view: as fine as one tile pixel per screen pixel (capped at DETAIL_MAX_Z), but, while the view fits, coarse
+ * enough that its footprint spans at most FOOTPRINT_TILES tiles each way (the rest of the ATLAS leaves room to pan before the
+ * window moves). Null when the base map is already as sharp as the screen needs.
+ *
+ * Where the layer starts: the base map has 4.9 km per texel (level 3's resolution), so detail only helps once a screen pixel
+ * is smaller than that, which is `kmPerScreenPx` < 4.9, i.e. a ground distance of 5.9 x the canvas height in px (about 5,000 km
+ * at 850 px, 3,500 km at 600 px, 6,400 km at 1080 px). Farther out the footprint is wider than the atlas can cover at level 4
+ * (45 degrees); the level then stays 4 and the window covers the middle of the view only: the soft edge of the blend
+ * (`uDetailBox`) hands over to the base map, which is nearly as sharp there (one tile pixel is at most 2 base texels), so no seam
+ * shows. Closer in, the footprint rule picks the level, so the whole view is covered.
  */
 export function detailLevel(v: DetailView): number | null {
   const km = kmPerScreenPx(v);
@@ -84,8 +91,9 @@ export function detailLevel(v: DetailView): number | null {
   const halfLonDeg = halfKm / (KM_PER_DEG * Math.max(0.2, Math.cos((v.latDeg * Math.PI) / 180)));
   const spanDeg = 2 * Math.max(halfLatDeg, halfLonDeg);
   const zFit = Math.floor(Math.log2(180 / (spanDeg / FOOTPRINT_TILES)));
-  const z = Math.min(zRes, zFit, DETAIL_MAX_Z);
-  return z >= DETAIL_MIN_Z ? z : null;
+  const wanted = Math.min(zRes, DETAIL_MAX_Z);
+  if (wanted < DETAIL_MIN_Z) return null;
+  return Math.max(DETAIL_MIN_Z, Math.min(wanted, zFit));
 }
 
 /** Tile window of level z centred as well as the grid allows on the looked-at point. */

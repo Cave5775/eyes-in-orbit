@@ -7,6 +7,8 @@ import {
 import { bodyAxes } from '../lib/traverse';
 import { refPositionEci } from '../lib/ref-body';
 import { SHADING } from './materials';
+import { revokeTileUrl, tileObjectUrl } from '../lib/tile-image';
+import type { TileSource } from './earth-detail';
 
 /**
  * The Mars surface patch: NASA's rover-map mosaics (MMGIS, core `MMGIS_LAYERS`, loaded straight from NASA's MMGIS server)
@@ -107,7 +109,7 @@ export class SurfacePatch {
   enabled = true;
 
   /** `tileUrl` gives the address of a tile (the server route, or a mock fixture), or null when there is none. */
-  constructor(parent: THREE.Object3D, private readonly tileUrl: (layer: MmgisLayer, z: number, x: number, y: number) => string | null, private readonly maxAnisotropy = 8) {
+  constructor(parent: THREE.Object3D, private readonly tileUrl: (layer: MmgisLayer, z: number, x: number, y: number) => string | null, private readonly maxAnisotropy = 8, private readonly tileBytes: TileSource = null) {
     this.group.visible = false;
     parent.add(this.group);
   }
@@ -254,9 +256,9 @@ export class SurfacePatch {
     this.textures.set(key, entry);
     if (!url) return;
     const img = new Image();
-    img.crossOrigin = 'anonymous'; // NASA answers with Access-Control-Allow-Origin: *; WebGL needs a CORS-clean image
     entry.img = img;
     img.onload = () => {
+      revokeTileUrl(img.src);
       if (this.disposed || this.textures.get(key) !== entry) return;
       const tex = new THREE.Texture(img);
       tex.colorSpace = THREE.NoColorSpace; // display-space colours, like every map in the scene
@@ -266,11 +268,25 @@ export class SurfacePatch {
       entry.tex = tex;
       entry.state = 'ready';
     };
-    img.onerror = () => {
+    const fail = () => {
       entry.state = 'failed';
       entry.at = performance.now();
     };
-    img.src = url;
+    img.onerror = () => {
+      revokeTileUrl(img.src);
+      fail();
+    };
+    if (this.tileBytes && layer) {
+      // bytes from the data engine (its blob store first, NASA once): same-origin, so WebGL always takes them
+      this.tileBytes({ kind: 'mmgis', mission, layer: id, z: Number(z), x: Number(x), y: Number(y) }).then((d) => {
+        if (!this.disposed && this.textures.get(key) === entry) img.src = tileObjectUrl(d);
+      }, () => {
+        if (this.textures.get(key) === entry) fail();
+      });
+    } else {
+      img.crossOrigin = 'anonymous'; // NASA answers with Access-Control-Allow-Origin: *; WebGL needs a CORS-clean image
+      img.src = url;
+    }
   }
 
   /** Free a texture, or stop its download. */

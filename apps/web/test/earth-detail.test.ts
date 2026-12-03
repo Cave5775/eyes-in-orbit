@@ -15,8 +15,9 @@ describe('detail level', () => {
     expect(detailLevel(view(5000))).toBeNull();
   });
 
-  it('starts around 2,600 km (where a level-4 footprint fits) and gets finer as the camera comes down, up to level 6', () => {
-    expect(detailLevel(view(3500))).toBeNull(); // the footprint is wider than three level-4 tiles
+  it('starts where a screen pixel is smaller than a base texel (4.9 km) and gets finer as the camera comes down, up to level 6', () => {
+    expect(detailLevel(view(4500))).toBe(4); // an 800 px canvas: 4.7 km per pixel; the window covers the middle of the view only
+    expect(detailLevel(view(3500))).toBe(4);
     expect(detailLevel(view(2500))).toBe(4);
     expect(detailLevel(view(1200))).toBe(5);
     expect(detailLevel(view(600))).toBe(6);
@@ -24,10 +25,23 @@ describe('detail level', () => {
     expect(detailLevel(view(5))).toBe(DETAIL_MAX_Z);
   });
 
-  it('never picks a level whose footprint is wider than three tiles', () => {
+  it('engages at about 5.9 x the canvas height in km, so about 5,000 km on a typical canvas', () => {
+    const farthest = (viewportPx: number) => {
+      let d = 100;
+      while (detailLevel(view(d + 10, { viewportPx })) !== null) d += 10;
+      return d;
+    };
+    expect(farthest(850)).toBeGreaterThan(4800);
+    expect(farthest(850)).toBeLessThan(5200);
+    expect(farthest(600)).toBeLessThan(farthest(850)); // a small canvas needs no help until closer
+    expect(farthest(1080)).toBeGreaterThan(farthest(850));
+    for (const px of [300, 600, 850, 1080, 2160]) expect(kmPerScreenPx({ groundDistKm: farthest(px), fovDeg: 45, viewportPx: px })).toBeLessThan(4.9); // never while the base map is sharper than the screen
+  });
+
+  it('never picks a level whose footprint is wider than three tiles, except level 4 far out (the window then covers the middle of the view)', () => {
     for (const d of [1500, 2500, 3500, 6000]) {
       const z = detailLevel(view(d));
-      if (z === null) continue;
+      if (z === null || z === 4) continue;
       const halfKm = d * Math.tan((45 * Math.PI) / 360) * 1.2 * 1.25;
       const spanDeg = 2 * (halfKm / (111.195 * Math.cos((28.5 * Math.PI) / 180)));
       expect(spanDeg / tileDeg(z)).toBeLessThanOrEqual(3.01);
@@ -36,8 +50,8 @@ describe('detail level', () => {
 
   it('is coarser near the poles, where a degree of longitude is short, and for a larger window', () => {
     const lv = (v: DetailView) => detailLevel(v) ?? 0; // 0: no detail layer
-    expect(lv(view(2500, { latDeg: 80 }))).toBeLessThanOrEqual(lv(view(2500, { latDeg: 0 })));
-    expect(lv(view(2500, { aspect: 2.4 }))).toBeLessThanOrEqual(lv(view(2500, { aspect: 1 })));
+    expect(lv(view(1500, { latDeg: 80 }))).toBeLessThanOrEqual(lv(view(1500, { latDeg: 0 })));
+    expect(lv(view(1500, { aspect: 2.4 }))).toBeLessThanOrEqual(lv(view(1500, { aspect: 1 })));
     expect(lv(view(1000, { latDeg: 80 }))).toBeLessThan(lv(view(1000, { latDeg: 0 })));
   });
 

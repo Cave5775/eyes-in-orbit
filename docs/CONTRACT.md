@@ -29,7 +29,7 @@ Worker to page (`FromWorker`):
 
 ## RPC methods
 
-`RPC_METHODS` is the whole list; the handler rejects any other name (`unknown method <name>`). `mapTile` is an `Api` method that is not an RPC: it only builds a NASA URL in the page. There is deliberately no method that writes or clears telemetry rows: nothing outside the engine may change what the app draws for a launch.
+`RPC_METHODS` is the whole list; the handler rejects any other name (`unknown method <name>`). `mapTile` is an `Api` method that is not an RPC: it only builds a NASA URL in the page. `tile` is one (the close-up image tiles of the Earth and of the Mars rover maps, answered from the blob store or downloaded once; the bytes are handed over). There is deliberately no method that writes or clears telemetry rows: nothing outside the engine may change what the app draws for a launch.
 
 | Method | Arguments | Result |
 |---|---|---|

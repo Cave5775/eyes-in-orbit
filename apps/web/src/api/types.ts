@@ -3,6 +3,7 @@ import type {
   RoverTraverse, TelemetryPoint,
 } from '@eio/core';
 import type { SearchHit } from '../lib/filters';
+import type { TileData, TileRef } from '../engine/tiles';
 import type { MmgisLayer } from '@eio/core';
 
 /** The stored MPCORB orbits as the minor-planet layer reads them: how many, and how they are cut into chunks (by H, brightest first). */
@@ -75,6 +76,8 @@ export interface Api {
   minorPlanetIndex(): Promise<MinorPlanetIndex | null>;
   /** Chunk k of the stored orbits as an `MPCB` container (core `mpcorb.ts`); the bytes are handed over, not copied. */
   minorPlanetChunk(k: number): Promise<Uint8Array>;
+  /** One close-up image tile (NASA GIBS Earth, MMGIS Mars), from the engine's blob store or downloaded once and kept there; the bytes are handed over. Rejects for a tile that is not one of the known layers or cannot be had. */
+  tile(ref: TileRef): Promise<TileData>;
   /** The download state (see `MinorPlanetStatus`); changes are also pushed as `minorPlanets` stream messages. */
   minorPlanetsStatus(): Promise<MinorPlanetStatus>;
   /** Download (or, with `force`, refresh) the MPCORB orbits; fresh stored data is left alone. Resolves with the final state when it ends. */

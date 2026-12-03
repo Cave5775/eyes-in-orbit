@@ -305,3 +305,26 @@ describe('minor-planet toggle off and on again', () => {
     await h.service.stop();
   });
 });
+
+describe('close-up tiles', () => {
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-03T12:00:00Z')); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('answers a tile from the store after one download, hands the bytes over and refuses an unknown tile', async () => {
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6]);
+    const get = vi.fn<typeof fetch>(async (url) => (String(url).includes('gibs.earthdata') ? new Response(jpeg, { status: 200 }) : new Response('{}', { status: 200 })));
+    const h = harness({ fetch: get });
+    await h.service.ready;
+    const ref = { kind: 'gibs', z: 4, x: 17, y: 4 };
+    const first = await h.rpc('tile', ref);
+    expect(first.type).toBe('image/jpeg');
+    expect(Array.from(first.bytes)).toEqual(Array.from(jpeg));
+    expect(h.posted.at(-1)!.transfer).toEqual([first.bytes.buffer]); // handed over, not copied
+    const tileCalls = () => get.mock.calls.filter(([u]) => String(u).includes('gibs.earthdata')).length;
+    expect(tileCalls()).toBe(1);
+    await h.rpc('tile', ref); // from the blob store
+    expect(tileCalls()).toBe(1);
+    await expect(h.rpc('tile', { kind: 'gibs', z: 1, x: 0, y: 0 })).rejects.toThrow(/not a tile/);
+    await h.service.stop();
+  });
+});
