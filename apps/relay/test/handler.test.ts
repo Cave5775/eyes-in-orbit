@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createRelay, matchAllowed, type FetchLike } from '../src/handler';
+import { createRelay as createCachingRelay, matchAllowed, type FetchLike, type RelayOptions } from '../src/handler';
+
+// these tests are about the pass-through plumbing (headers, limits, redirects, CORS): the cache is off there; cache.test.ts covers the cache
+const createRelay = (o: RelayOptions) => createCachingRelay({ cache: false, ...o });
 
 interface Call {
   url: string;
@@ -104,7 +107,7 @@ describe('relay pass-through', () => {
     expect(await res.text()).toBe('hello');
     expect(res.headers.get('content-type')).toBe('text/plain');
     expect(res.headers.get('retry-after')).toBe('120');
-    expect(res.headers.get('cache-control')).toBe('max-age=5');
+    expect(res.headers.get('cache-control')).toBe('no-store'); // never the upstream's own, a shared cache in between must not keep it
     expect(res.headers.get('last-modified')).toContain('2025');
     expect(res.headers.get('x-ratelimit-remaining')).toBe('0');
     expect(res.headers.get('x-rate-limit-limit')).toBe('5');

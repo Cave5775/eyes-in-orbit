@@ -7,7 +7,6 @@ const API = 'https://ssd.jpl.nasa.gov/api/horizons.api';
 const TTL_MS = 23 * 3600_000;
 const REFRESH_MS = 12 * 3600_000;
 
-const HOUR_MS = 3600_000;
 const DAY_MS = 86_400_000;
 const JD_UNIX_EPOCH = 2440587.5;
 /** Horizons tags rows in TDB; TDB - UTC is TAI-UTC (37 s) + 32.184 s */
@@ -32,12 +31,26 @@ export function horizonsCacheKey(horizonsId: string, spec: HorizonsSpec = DEFAUL
 }
 
 /**
+ * The request window of a table, `[START_TIME, STOP_TIME]` in ms: from the start of the UTC day minus `pastMs` to the start of the NEXT UTC day plus `futureMs`,
+ * optionally cut at `endMs` (the end of the record). Rounded to the day, not the hour, so every visitor of that day sends a byte-identical
+ * URL and the relay's hourly cache (and a CDN in front of it) answers all of them. Coverage of `[now - pastMs, now + futureMs]` holds at any time of
+ * the day: the start is at most `pastMs` before now and the stop is at least `futureMs` after now. The price is up to one day of extra rows.
+ */
+export function horizonsWindow(nowMs: number, pastMs: number, futureMs: number, endMs?: number): [number, number] {
+  const day = Math.floor(nowMs / DAY_MS) * DAY_MS;
+  const stop = day + DAY_MS + futureMs;
+  return [day - pastMs, endMs === undefined ? stop : Math.min(stop, endMs)];
+}
+
+/** `YYYY-MM-DD HH:MM` (UTC), the time format of START_TIME and STOP_TIME */
+export const horizonsTime = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+
+/**
  * Horizons API query: ICRF vectors (km, km/s) relative to `spec.center`, CSV, `spec.stepMin` steps over
- * [hour - pastDays, hour + futureDays]. Without a spec: geocentric, 30 min steps, -3 d .. +7 d.
+ * the UTC-day-rounded window around now (`horizonsWindow`). Without a spec: geocentric, 30 min steps, -3 d .. +7 d.
  */
 export function horizonsUrl(horizonsId: string, nowMs: number, spec: HorizonsSpec = DEFAULT_HORIZONS): string {
-  const hour = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
-  const fmt = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+  const [start, stop] = horizonsWindow(nowMs, spec.pastDays * DAY_MS, spec.futureDays * DAY_MS);
   const q = new URLSearchParams({
     format: 'json',
     COMMAND: `'${horizonsId}'`,
@@ -46,8 +59,8 @@ export function horizonsUrl(horizonsId: string, nowMs: number, spec: HorizonsSpe
     EPHEM_TYPE: 'VECTORS',
     CENTER: `'${spec.center}'`,
     REF_PLANE: 'FRAME',
-    START_TIME: `'${fmt(hour - spec.pastDays * DAY_MS)}'`,
-    STOP_TIME: `'${fmt(hour + spec.futureDays * DAY_MS)}'`,
+    START_TIME: `'${horizonsTime(start)}'`,
+    STOP_TIME: `'${horizonsTime(stop)}'`,
     STEP_SIZE: `'${spec.stepMin} m'`,
     VEC_TABLE: '2',
     CSV_FORMAT: 'YES',

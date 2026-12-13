@@ -117,15 +117,15 @@ describe('horizons-bodies targets', () => {
     }
   });
 
-  it('builds the Horizons query: body centre command, VECTORS, ICRF plane, hour-aligned window', () => {
+  it('builds the Horizons query: body centre command, VECTORS, ICRF plane, UTC-day-aligned window', () => {
     const p = new URL(bodyUrl(byBody.JUPITER, NOW)).searchParams;
     expect(p.get('COMMAND')).toBe("'599'");
     expect(p.get('CENTER')).toBe("'500@10'");
     expect(p.get('EPHEM_TYPE')).toBe('VECTORS');
     expect(p.get('REF_PLANE')).toBe('FRAME');
     expect(p.get('STEP_SIZE')).toBe("'28800 m'");
-    expect(p.get('START_TIME')).toBe("'2022-10-29 11:00'");
-    expect(p.get('STOP_TIME')).toBe("'2030-10-29 11:00'");
+    expect(p.get('START_TIME')).toBe("'2022-10-29 00:00'"); // the start of the day, 4 years back
+    expect(p.get('STOP_TIME')).toBe("'2030-10-30 00:00'"); // the start of the next day, 4 years ahead: covers now + 4 years at any time of the day
     expect(p.get('VEC_TABLE')).toBe('2');
     expect(p.get('OUT_UNITS')).toBe('KM-S');
     expect(bodyCacheKey(byBody.IO)).toBe('horizons-bodies:v1:501:500@599:105m:-14.583333333333334d+14.583333333333334d');
@@ -607,5 +607,30 @@ describe('horizons-bodies connector', () => {
     expect(p).toBeInstanceOf(BodyProvider);
     expect(p.stateAt(T0)).toBeTruthy();
     scheduler.stop();
+  });
+});
+
+describe('the body request window is shareable and covers the window', () => {
+  const DAY = 86_400_000;
+  it('every body has one URL for the whole UTC day, and covers now +- its window at any hour', () => {
+    const day = Date.parse('2026-11-17T00:00:00Z');
+    for (const t of BODY_TARGETS) {
+      const urls = new Set([0, 3_600_000, 13 * 3_600_000, DAY - 1].map((o) => bodyUrl(t, day + o)));
+      expect(urls.size, t.bodyId).toBe(1);
+      if (t.validUntil) continue; // cut at the end of its record, checked below
+      const p = new URL(bodyUrl(t, day + DAY - 1)).searchParams;
+      const at = (k: string) => Date.parse(`${p.get(k)!.replace(/'/g, '').replace(' ', 'T')}:00Z`);
+      expect(at('START_TIME'), t.bodyId).toBeLessThanOrEqual(day + DAY - 1 - Math.round(t.pastDays * DAY));
+      expect(at('STOP_TIME'), t.bodyId).toBeGreaterThanOrEqual(day + DAY - 1 + Math.round(t.futureDays * DAY));
+      expect(targetRows({ ...t, pastDays: t.pastDays + 1 }) - targetRows(t), t.bodyId).toBeLessThan(1500); // the day-rounding margin is a few hundred rows at most
+    }
+  });
+
+  it('never asks past the end of a record: Dimorphos stops at the end of 2027-06-30', () => {
+    const dimorphos = BODY_TARGETS.find((t) => t.bodyId === 'DIMORPHOS')!;
+    const p = new URL(bodyUrl(dimorphos, Date.parse('2027-06-26T20:30:00Z'))).searchParams;
+    expect(p.get('STOP_TIME')).toBe("'2027-07-01 00:00'");
+    // far from the end the window is the usual one: the start of the next day plus 200 steps of 30 min
+    expect(new URL(bodyUrl(dimorphos, Date.parse('2026-11-17T20:30:00Z'))).searchParams.get('STOP_TIME')).toBe("'2026-11-22 04:00'");
   });
 });

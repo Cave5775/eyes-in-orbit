@@ -329,7 +329,7 @@ describe('celestrak connector run', () => {
       await ctx.store.put(backoffKey('celestrak:starlink'), gate, 1e9);
       await fast.run!(ctx as never);
       expect(await readBackoff(ctx.store, 'celestrak:starlink')).toMatchObject({ failures: 3 }); // same route: kept
-      setUpstreams(defaultUpstreams({ celestrakViaRelay: true }));
+      setUpstreams(defaultUpstreams());
       ctx.calls.length = 0;
       await fast.run!(ctx as never);
       expect(await readBackoff(ctx.store, 'celestrak:starlink')).toBeUndefined();
@@ -446,13 +446,13 @@ describe('celestrak upstream routing', () => {
     }
   };
 
-  it('is called directly by default', async () => {
+  it('goes through the relay (its hourly cache) by default', async () => {
     const seen = await run(defaultUpstreams());
-    expect(seen.map((s) => s.url)).toEqual([celestrakUrl('stations')]);
+    expect(seen.map((s) => s.url)).toEqual([`/relay?url=${encodeURIComponent(celestrakUrl('stations'))}`]);
   });
 
-  it('goes through the relay when the config switch routes it there', async () => {
-    const seen = await run(defaultUpstreams({ celestrakViaRelay: true, relayBase: '/relay' }));
-    expect(seen.map((s) => s.url)).toEqual([`/relay?url=${encodeURIComponent(celestrakUrl('stations'))}`]);
+  it('is called directly when the deployment switches the relay off for it', async () => {
+    const seen = await run(defaultUpstreams({ celestrakDirect: true, relayBase: '/relay' }));
+    expect(seen.map((s) => s.url)).toEqual([celestrakUrl('stations')]);
   });
 });

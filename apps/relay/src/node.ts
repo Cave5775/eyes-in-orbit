@@ -1,4 +1,4 @@
-// Standalone host: serves apps/web/dist and mounts the relay at /relay. Nothing is stored; no keys are read.
+// Standalone host: serves apps/web/dist and mounts the relay at /relay (allow-listed pass-through plus an in-memory hourly cache of the rate-limited sources; nothing is written to disk; no keys are read).
 //   PORT (default 8080), HOST (default 127.0.0.1; 0.0.0.0 to listen on every interface),
 //   WEB_DIST (default apps/web/dist), RELAY_ALLOWED_ORIGINS (comma list or *, default none = same-origin only)
 import { createReadStream } from 'node:fs';

@@ -17,12 +17,12 @@ const MIN = 60_000;
 const T0 = Date.parse('2026-11-01T10:00:00Z');
 
 describe('horizons request and parse', () => {
-  it('asks for ICRF vectors around the fetch hour and keys the cache by target, centre, step and window', () => {
+  it('asks for ICRF vectors around the fetch day (UTC) and keys the cache by target, centre, step and window', () => {
     const url = new URL(horizonsUrl('-61', T0 + 25 * MIN));
     expect(`${url.origin}${url.pathname}`).toBe('https://ssd.jpl.nasa.gov/api/horizons.api');
     expect(Object.fromEntries(url.searchParams)).toMatchObject({
       format: 'json', COMMAND: "'-61'", EPHEM_TYPE: 'VECTORS', CENTER: "'500@399'", REF_PLANE: 'FRAME', STEP_SIZE: "'30 m'", VEC_TABLE: '2', CSV_FORMAT: 'YES', OUT_UNITS: 'KM-S',
-      START_TIME: "'2026-10-29 10:00'", STOP_TIME: "'2026-11-08 10:00'",
+      START_TIME: "'2026-10-29 00:00'", STOP_TIME: "'2026-11-09 00:00'",
     });
     expect(HORIZONS_PAST_DAYS).toBe(DEFAULT_HORIZONS.pastDays);
     expect(HORIZONS_FUTURE_DAYS).toBe(DEFAULT_HORIZONS.futureDays);
@@ -92,5 +92,29 @@ describe('horizons connector (relay, real limit table)', () => {
     expect(blocked - T0).toBeGreaterThanOrEqual(minBlock);
     expect(blocked - T0).toBeLessThan(minBlock + 30_000);
     expect(hub.healthOf('horizons').status).toBe('error');
+  });
+});
+
+describe('the request window is shareable and covers what the engine needs', () => {
+  const DAY = 86_400_000;
+  it('every visitor of a UTC day sends the same URL for a target (so the relay cache answers them all), the next day another', () => {
+    const day = Date.parse('2026-11-01T00:00:00Z');
+    const urls = new Set([0, 1, 3_599_999, 3_600_000, 12 * 3_600_000, DAY - 1].map((o) => horizonsUrl('-61', day + o)));
+    expect(urls.size).toBe(1);
+    expect(horizonsUrl('-61', day + DAY)).not.toBe(horizonsUrl('-61', day));
+  });
+
+  it('covers [now - past, now + future] at any time of the day, for the default window and a fine-step target', () => {
+    const lro = { ...DEFAULT_HORIZONS, center: '500@301', stepMin: 5, pastDays: 1, futureDays: 3 };
+    for (const spec of [DEFAULT_HORIZONS, lro]) {
+      for (const off of [0, 1, 59 * MIN, 12 * 3_600_000, DAY - 1]) {
+        const now = Date.parse('2026-11-01T00:00:00Z') + off;
+        const p = new URL(horizonsUrl('-61', now, spec)).searchParams;
+        const at = (k: string) => Date.parse(`${p.get(k)!.replace(/'/g, '').replace(' ', 'T')}:00Z`);
+        expect(at('START_TIME')).toBeLessThanOrEqual(now - spec.pastDays * DAY);
+        expect(at('STOP_TIME')).toBeGreaterThanOrEqual(now + spec.futureDays * DAY);
+        expect(at('STOP_TIME') - at('START_TIME')).toBeLessThanOrEqual((spec.pastDays + spec.futureDays + 2) * DAY); // at most a day of rows more on each side
+      }
+    }
   });
 });

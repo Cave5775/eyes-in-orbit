@@ -10,7 +10,7 @@ import { createRelay } from '../relay/src/handler';
 // EIO_WEB_HOST=0.0.0.0 (or ::) opts in to that.
 const host = process.env.EIO_WEB_HOST || '127.0.0.1';
 
-// The stateless upstream relay (apps/relay) mounted on the dev server at /relay, so dev needs no separate process.
+// The upstream relay (apps/relay, with its in-memory hourly cache, the same code as in production) mounted on the dev server at /relay, so dev needs no separate process.
 // Same origin as the page, so no CORS is needed; the dev server's own origins are allowed too.
 function relayPlugin(): Plugin {
   return {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createRelay, matchAllowed, type FetchLike } from '../src/handler';
+import { createRelay as createCachingRelay, matchAllowed, type FetchLike, type RelayOptions } from '../src/handler';
+
+// these tests are about the pass-through plumbing (headers, limits, redirects, CORS): the cache is off there; cache.test.ts covers the cache
+const createRelay = (o: RelayOptions) => createCachingRelay({ cache: false, ...o });
 
 interface Call {
   url: string;
