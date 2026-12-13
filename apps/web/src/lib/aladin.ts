@@ -1,13 +1,14 @@
 /**
  * The only module that knows Aladin Lite (CDS, https://aladin.cds.unistra.fr/AladinLite/). The library is loaded lazily, by a
  * dynamic import of its ES module, the first time the Sky view starts; it is not a dependency of the app (no npm package, nothing in the bundle).
+ * The module is a vendored, unmodified copy served by the app itself (apps/web/public/vendor/aladin-lite-3.8.2/, see its NOTICE.md).
  * The rest of the app uses `SkyView` and never touches `window.A`.
  *
  * Version pinned to an exact release (3.8.2, the latest non-beta on npm/jsDelivr when this was written; 3.9.x are betas).
- * Remote loading, stated plainly: starting the Sky view imports this module from cdn.jsdelivr.net, where it runs in the page with
- * the page's privileges and no subresource-integrity check (none was computed). Aladin then fetches survey properties and tiles
- * from CDS hosts (alasky.cds.unistra.fr and mirrors); a tile request reveals the sky position and survey being viewed. Nothing
- * is requested before the Sky view is first started.
+ * Loading, stated plainly: the module comes from the app's own origin (no third-party script runs in the page, which holds the
+ * credentials in IndexedDB; the Content-Security-Policy of apps/relay/src/csp.ts allows scripts from 'self' only), and its sha256
+ * is pinned by a test. Aladin then fetches survey properties and tiles from the survey servers (lib/hips-mirror.ts); a tile
+ * request reveals the sky position and survey being viewed. Nothing is requested before the Sky view is first started.
  *
  * What the real 3.8.2 bundle does (probed in a browser, survey hosts blocked, 800x500 and 500x800 elements, TAN projection):
  * - `setFoV(d)` sets the HORIZONTAL field (the element's width) as a true angle: the centre-to-left-edge distance on the sky is d / 2
@@ -37,7 +38,20 @@
 import { easeInOut, slerpRaDec } from './sky-markers';
 
 export const ALADIN_VERSION = '3.8.2';
-export const ALADIN_URL = `https://cdn.jsdelivr.net/npm/aladin-lite@${ALADIN_VERSION}/dist/aladin.js`;
+/** Path of the vendored module under the app's base path. */
+export const ALADIN_PATH = `vendor/aladin-lite-${ALADIN_VERSION}/aladin.js`;
+/** sha256 of the vendored file (the bytes of dist/aladin.js in the npm package aladin-lite@3.8.2); a test compares it. */
+export const ALADIN_SHA256 = 'bed9c8ef1d1e83501b1cb782366092c72c5ecd1c88f16fef3166188ae8062066';
+
+/** Absolute URL of the module for a base path ('/' or '/sub/' or './') and the document's base URI; the path alone without a document. */
+export function aladinUrl(base: string, baseURI?: string): string {
+  const b = base.endsWith('/') ? base : `${base}/`;
+  const path = `${b}${ALADIN_PATH}`;
+  if (!baseURI) return path;
+  try { return new URL(path, baseURI).href; } catch { return path; }
+}
+
+export const ALADIN_URL = aladinUrl(import.meta.env.BASE_URL, typeof document === 'undefined' ? undefined : document.baseURI);
 export const ALADIN_LOAD_TIMEOUT_MS = 15_000;
 
 /** The slice of Aladin Lite v3 this app calls. */
@@ -78,7 +92,7 @@ function aladinOf(mod: unknown): AladinGlobal | null {
 }
 
 /**
- * Load Aladin Lite once, by a dynamic `import()` of the pinned ES module (the jsDelivr `dist/aladin.js` of 3.8.2 is an ES module,
+ * Load Aladin Lite once, by a dynamic `import()` of the pinned ES module (`dist/aladin.js` of 3.8.2 is an ES module,
  * a classic script tag fails on its `export`). A failed load (offline, blocked, timeout) rejects with a readable Error and is
  * retried by the next call.
  */
@@ -91,7 +105,7 @@ export function loadAladin(importer: ModuleImporter | null = typeof window === '
       if (done) return;
       done = true;
       pending = null;
-      reject(new Error(`Could not load Aladin Lite ${ALADIN_VERSION} (${why}). The Sky view needs a network connection to cdn.jsdelivr.net.`));
+      reject(new Error(`Could not load Aladin Lite ${ALADIN_VERSION} (${why}). The module is served by this app (vendor/aladin-lite-${ALADIN_VERSION}/aladin.js); check that the host serves that folder.`));
     };
     const timer = setTimeout(() => fail('timed out'), timeoutMs);
     importer(url).then(

@@ -1,12 +1,14 @@
 // Standalone host: serves apps/web/dist and mounts the relay at /relay. Nothing is stored; no keys are read.
 //   PORT (default 8080), HOST (default 127.0.0.1; 0.0.0.0 to listen on every interface),
 //   WEB_DIST (default apps/web/dist), RELAY_ALLOWED_ORIGINS (comma list or *, default none = same-origin only)
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRelay, type FetchLike } from './handler';
 import { nodeListener } from './adapter';
+import { contentSecurityPolicy, inlineScriptHash, inlineScripts } from './csp';
 import { resolveStatic } from './static';
 
 export interface NodeServerOptions {
@@ -15,7 +17,20 @@ export interface NodeServerOptions {
   allowedOrigins?: string[] | '*';
 }
 
+/** The policy for a page: the hashes of its own inline scripts. */
+const pagePolicy = (html: string): string => contentSecurityPolicy(inlineScripts(html).map(inlineScriptHash));
+
+/** The policy for the other files (scripts, workers, assets): that of the index.html at startup (no hashes when it is missing). */
+function assetPolicy(webDist: string): string {
+  try {
+    return pagePolicy(readFileSync(join(webDist, 'index.html'), 'utf8'));
+  } catch {
+    return contentSecurityPolicy([]);
+  }
+}
+
 export function createNodeServer(opts: NodeServerOptions): Server {
+  const policy = assetPolicy(opts.webDist);
   const relay = nodeListener(createRelay({ fetch: opts.fetch ?? ((u, i) => fetch(u, i)), allowedOrigins: opts.allowedOrigins }));
   return createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
@@ -28,18 +43,23 @@ export function createNodeServer(opts: NodeServerOptions): Server {
       return;
     }
     resolveStatic(opts.webDist, req.url ?? '/')
-      .then((hit) => {
+      .then(async (hit) => {
         if (!hit) {
           res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found');
           return;
         }
+        // a page is read whole, so its hashes always belong to the bytes sent (a rebuild may replace the file at any time)
+        const page = hit.type.startsWith('text/html') ? await readFile(hit.file) : undefined;
         res.writeHead(200, {
           'content-type': hit.type,
-          'content-length': hit.size,
+          'content-length': page ? page.byteLength : hit.size,
           'cache-control': hit.immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
           'x-content-type-options': 'nosniff',
+          // on every static file, not only the page: a worker's own policy comes from its script's response
+          'content-security-policy': page ? pagePolicy(page.toString('utf8')) : policy,
         });
         if (req.method === 'HEAD') res.end();
+        else if (page) res.end(page);
         else createReadStream(hit.file).on('error', () => res.destroy()).pipe(res);
       })
       .catch(() => {
