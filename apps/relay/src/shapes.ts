@@ -4,9 +4,9 @@
 //
 // A shape takes the parsed URL and the server's time and returns the CANONICAL key part (built from the validated values, not from the
 // raw query string), or null. The answer then depends on the key alone. A new cached source needs its shape registered here
-// (docs/reference.md, "Standard: where data is fetched"); test/shapes.test.ts builds every URL from the real connectors and asserts
+// (docs/reference.md, "Standard: where data is fetched"); apps/web/test/relay-shapes.test.ts builds every URL from the real connectors and asserts
 // that each one is accepted, at 00:00, 12:00 and 23:59 UTC, and that the data lists below equal the engine's tables.
-import { CELESTRAK_GROUPS, HORIZONS_TARGETS } from './shapes-data';
+import { CELESTRAK_GROUPS, HORIZONS_TARGETS, MAST_TARGETS, MAST_WINDOW_YEARS } from './shapes-data';
 
 export type Shape = (url: URL, nowMs: number) => string | null;
 
@@ -79,10 +79,13 @@ const MMGIS_FILES = new Set(['/mmgis-maps/M20/Layers/json/M20_waypoints.json', '
 export const mmgisShape: Shape = (url) => (MMGIS_FILES.has(url.pathname) && url.search === '' ? `mmgis ${url.pathname}` : null);
 
 const MAST_COLUMNS = 'obs_collection,instrument_name,filters,target_name,t_min,t_exptime,obs_id,obsid,jpegURL,proposal_id,calib_level';
-const MAST_TARGET = /^[A-Za-z0-9][A-Za-z0-9 _.+()-]{0,47}$/;
+const MJD_UNIX_EPOCH = 40587;
 const MAST_REQUEST_MAX = 1500;
-/** MAST: GET `?request=<json>` in the shape of archive.ts (one collection, one target name, observations since an MJD), the only open-ended part being the target name */
-export const mastShape: Shape = (url) => {
+/**
+ * MAST: GET `?request=<json>` in the shape of archive.ts: one collection, one of the app's target names, observations since the MJD of the
+ * server's today minus the app's window, or a day either side (a visitor's clock). So at most 60 different requests exist at any time.
+ */
+export const mastShape: Shape = (url, nowMs) => {
   if (url.pathname !== '/api/v0/invoke') return null;
   const p = exactParams(url, ['request']);
   if (!p || p.request.length > MAST_REQUEST_MAX) return null;
@@ -98,7 +101,8 @@ export const mastShape: Shape = (url) => {
   const one = (i: number, name: string): unknown => (f[i]?.paramName === name && Array.isArray(f[i].values) && f[i].values.length === 1 && Object.keys(f[i]).length === 2 ? f[i].values[0] : undefined);
   const collection = one(0, 'obs_collection'), type = one(1, 'dataproduct_type'), target = one(2, 'target_name'), since = one(3, 't_min') as { min?: unknown; max?: unknown } | undefined;
   if ((collection !== 'HST' && collection !== 'JWST') || type !== 'image') return null;
-  if (typeof target !== 'string' || !MAST_TARGET.test(target)) return null;
-  if (!since || Object.keys(since).length !== 2 || !Number.isInteger(since.min) || (since.min as number) < 0 || (since.min as number) > 99999 || since.max !== 99999) return null;
+  if (typeof target !== 'string' || !MAST_TARGETS.includes(target)) return null;
+  const day = Math.floor(nowMs / DAY_MS - MAST_WINDOW_YEARS * 365.25 + MJD_UNIX_EPOCH);
+  if (!since || Object.keys(since).length !== 2 || !Number.isInteger(since.min) || Math.abs((since.min as number) - day) > 1 || since.max !== 99999) return null;
   return `mast ${collection} ${target} ${since.min}`;
 };

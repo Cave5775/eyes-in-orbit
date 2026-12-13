@@ -1,6 +1,6 @@
 // The Horizons requests the app makes: [COMMAND, CENTER, STEP minutes, past ms, future ms], one row per distinct request shape. The relay accepts a cached
 // Horizons call only for one of these rows (shapes.ts). Copied from the engine's target tables (connectors/dsn-targets.ts and horizons-bodies.ts, which the relay must
-// not import); test/shapes.test.ts rebuilds the list from those tables and fails when they differ, so a new target needs this file regenerated.
+// not import); apps/web/test/relay-shapes.test.ts rebuilds the list from those tables and fails when they differ, so a new target needs this file regenerated.
 export type HorizonsTargetRow = readonly [command: string, center: string, stepMin: number, pastMs: number, futureMs: number];
 
 export const HORIZONS_TARGETS: readonly HorizonsTargetRow[] = [
@@ -85,6 +85,10 @@ export const HORIZONS_TARGETS: readonly HorizonsTargetRow[] = [
   ["999","500@10",86400,315619200000,315619200000],
   ["99942;","500@10",2160,31536000000,31536000000],
 ];
+
+// the target names the app asks MAST for (@eio/core mastTargetOf) and the years it looks back (WINDOW_YEARS), checked by the same test
+export const MAST_TARGETS: readonly string[] = ['JUPITER', 'SATURN', 'MARS', 'URANUS', 'NEPTUNE', 'PLUTO', 'CERES', 'ERIS', 'HAUMEA', 'MAKEMAKE'];
+export const MAST_WINDOW_YEARS = 4;
 
 // the CelesTrak groups the app downloads (connectors/celestrak.ts, FETCH_ORDER), checked by the same test
 export const CELESTRAK_GROUPS: readonly string[] = ['stations', 'starlink', 'active', 'cosmos-2251-debris', 'iridium-33-debris', 'fengyun-1c-debris', 'gps-ops', 'glo-ops', 'galileo', 'beidou', 'amateur'];

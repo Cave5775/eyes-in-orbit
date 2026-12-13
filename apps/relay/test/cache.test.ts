@@ -37,7 +37,7 @@ const mast = (target: string) =>
     service: 'Mast.Caom.Filtered', format: 'json',
     params: {
       columns: 'obs_collection,instrument_name,filters,target_name,t_min,t_exptime,obs_id,obsid,jpegURL,proposal_id,calib_level',
-      filters: [{ paramName: 'obs_collection', values: ['HST'] }, { paramName: 'dataproduct_type', values: ['image'] }, { paramName: 'target_name', values: [target] }, { paramName: 't_min', values: [{ min: 56000, max: 99999 }] }],
+      filters: [{ paramName: 'obs_collection', values: ['HST'] }, { paramName: 'dataproduct_type', values: ['image'] }, { paramName: 'target_name', values: [target] }, { paramName: 't_min', values: [{ min: Math.floor(T0 / DAY - 4 * 365.25 + 40587), max: 99999 }] }],
     },
     pagesize: 1000, page: 1,
   }))}`;

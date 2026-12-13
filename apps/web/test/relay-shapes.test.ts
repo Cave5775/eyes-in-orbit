@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_BODY_LIST, WINDOW_YEARS, mastTargetOf } from '@eio/core';
 import { celestrakShape, horizonsShape, ll2Shape, mastShape, mmgisShape } from '../../relay/src/shapes';
-import { CELESTRAK_GROUPS, HORIZONS_TARGETS } from '../../relay/src/shapes-data';
+import { CELESTRAK_GROUPS, HORIZONS_TARGETS, MAST_TARGETS, MAST_WINDOW_YEARS } from '../../relay/src/shapes-data';
 import { createRelay, matchAllowed } from '../../relay/src/handler';
 import { mastUrl } from '../src/engine/archive';
 import { engineConfig } from '../src/engine/config';
@@ -13,6 +14,8 @@ import { MMGIS_URL } from '../src/engine/connectors/surface-sites';
 import { Hub } from '../src/engine/hub';
 
 const DAY = 86_400_000;
+/** the MAST names the app can ask for: those of its own bodies */
+const mastTargets = DEFAULT_BODY_LIST.map((b) => mastTargetOf(b.id)).filter((t): t is string => t !== null);
 const shapeOf = (url: string) => {
   const e = matchAllowed(url, 'GET');
   return e?.cache ? e.cache.shape(new URL(e.href), SERVER_NOW) : undefined;
@@ -40,7 +43,7 @@ async function realUrls(now: number): Promise<Record<string, string[]>> {
     celestrak: FETCH_ORDER.map(celestrakUrl),
     ll2,
     mmgis: Object.values(MMGIS_URL),
-    mast: [mastUrl('HST', 'JUPITER', now - 5 * 365.25 * DAY), mastUrl('JWST', 'NGC 1300', now - 5 * 365.25 * DAY), mastUrl('HST', 'MOON', now)],
+    mast: ['HST', 'JWST'].flatMap((c) => mastTargets.map((t) => mastUrl(c, t, now - WINDOW_YEARS * 365.25 * DAY))),
   };
 }
 
@@ -157,9 +160,19 @@ describe('made-up requests are refused', () => {
     expect(mmgisShape(new URL(MMGIS_URL.MSL), 0)).toBeTruthy();
   });
 
-  it('MAST: the app\'s request with a plain target name; another service, size or target pattern is refused', () => {
-    const ok = mastUrl('HST', 'JUPITER', Date.UTC(2021, 0, 1));
-    expect(mastShape(new URL(ok), 0)).toMatch(/^mast HST JUPITER \d+$/);
+  it('the MAST target names and the window equal the app\'s', () => {
+    expect([...MAST_TARGETS].sort()).toEqual([...mastTargets].sort());
+    expect(MAST_WINDOW_YEARS).toBe(WINDOW_YEARS);
+  });
+
+  it('MAST: the app\'s request for one of its targets; another service, size, target or start date is refused', () => {
+    const now = MOMENTS[1];
+    const since = now - WINDOW_YEARS * 365.25 * DAY;
+    const ok = mastUrl('HST', 'JUPITER', since);
+    expect(mastShape(new URL(ok), now)).toMatch(/^mast HST JUPITER \d+$/);
+    for (const d of [-1, 1]) expect(mastShape(new URL(mastUrl('HST', 'JUPITER', since + d * DAY)), now)).toBeTruthy(); // a visitor's clock
+    for (const d of [-2, 2, 400]) expect(mastShape(new URL(mastUrl('HST', 'JUPITER', since + d * DAY)), now)).toBeNull();
+    for (const t of ['NGC 1300', 'MOON', 'jupiter', 'JUPITER ']) expect(mastShape(new URL(mastUrl('HST', t, since)), now)).toBeNull();
     const mod = (f: (r: any) => void) => {
       const u = new URL(ok);
       const r = JSON.parse(u.searchParams.get('request')!);
@@ -172,7 +185,7 @@ describe('made-up requests are refused', () => {
       mod((r) => (r.params.filters[2].values = ['a;b'])), mod((r) => (r.params.filters[0].values = ['TESS'])), mod((r) => r.params.filters.push({ paramName: 'x', values: [1] })),
       mod((r) => (r.extra = 1)), mod((r) => (r.params.filters[2].values = ['a', 'b'])),
       new URL('https://mast.stsci.edu/api/v0/invoke?request=notjson'), new URL('https://mast.stsci.edu/api/v0/invoke'),
-    ]) expect(mastShape(bad, 0), bad.href.slice(0, 80)).toBeNull();
+    ]) expect(mastShape(bad, now), bad.href.slice(0, 80)).toBeNull();
     expect(matchAllowed(ok, 'POST')).toBeNull();
   });
 });
