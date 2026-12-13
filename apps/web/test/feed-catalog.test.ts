@@ -12,7 +12,7 @@ const engineIds = readdirSync(dir)
 describe('feed catalog', () => {
   it('describes the client-side sky imagery entry, which is not an engine connector', () => {
     expect(FEED_CATALOG[SKY_IMAGERY_ID]).toBeUndefined();
-    expect(SKY_IMAGERY.provides).toMatch(/jsdelivr/i);
+    expect(SKY_IMAGERY.provides).toMatch(/Aladin Lite library \(served by this app/);
     expect(SKY_IMAGERY.provides).toMatch(/not by the server/);
     expect(SKY_IMAGERY.link).toMatch(/^https:\/\//);
   });

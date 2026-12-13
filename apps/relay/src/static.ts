@@ -35,7 +35,7 @@ export interface StaticHit {
   file: string;
   type: string;
   size: number;
-  /** hashed build output may be cached for good; the entry page must be revalidated */
+  /** hashed build output and vendored files (their folder names carry the version) may be cached for good; the entry page must be revalidated */
   immutable: boolean;
 }
 
@@ -70,7 +70,7 @@ export async function resolveStatic(root: string, urlPath: string): Promise<Stat
     file,
     size,
     type: mimeOf(file),
-    immutable: /[\\/]assets[\\/]/.test(file) && file !== join(rootAbs, 'index.html'),
+    immutable: /^[\\/](assets|vendor)[\\/]/.test(file.slice(rootAbs.length)) && file !== join(rootAbs, 'index.html'),
   });
 
   const size = await isFile(target);
