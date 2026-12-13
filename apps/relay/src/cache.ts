@@ -18,8 +18,8 @@ export interface CachedAnswer {
 export interface RelayCache {
   /** the entry, or undefined when there is none or it was kept past `keepMs`; a failure may throw (the relay treats it as a miss) */
   get(key: string): Promise<CachedAnswer | undefined>;
-  /** store the entry and drop it `keepMs` after `storedAt`; an implementation may refuse an entry it cannot hold */
-  put(key: string, entry: CachedAnswer, keepMs: number): Promise<void>;
+  /** store the entry and drop it `keepMs` after `storedAt`; false when the implementation refused an entry it cannot hold (too large), true when it is stored */
+  put(key: string, entry: CachedAnswer, keepMs: number): Promise<boolean>;
 }
 
 export const DEFAULT_CACHE_MAX_BYTES = 64 * 1024 * 1024;
@@ -77,7 +77,7 @@ export function createMemoryCache(opts: MemoryCacheOptions = {}): RelayCache & {
     async put(key, entry, keepMs) {
       remove(key);
       const size = entry.body.byteLength + key.length + ENTRY_OVERHEAD;
-      if (entry.body.byteLength > maxEntry || size > maxBytes) return;
+      if (entry.body.byteLength > maxEntry || size > maxBytes) return false;
       slots.set(key, { entry, size, dropAt: entry.storedAt + keepMs });
       bytes += size;
       // expired entries first, then the least recently used
@@ -89,6 +89,7 @@ export function createMemoryCache(opts: MemoryCacheOptions = {}): RelayCache & {
         if (bytes <= maxBytes) break;
         remove(k);
       }
+      return slots.has(key);
     },
   };
 }

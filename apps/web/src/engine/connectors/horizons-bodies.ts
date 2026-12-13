@@ -9,7 +9,6 @@ const API = 'https://ssd.jpl.nasa.gov/api/horizons.api';
 const TTL_MS = 24 * 3600_000;
 const REFRESH_MS = 12 * 3600_000;
 
-const HOUR_MS = 3600_000;
 const DAY_MS = 86_400_000;
 /** Part of the cache key: bump on any change of what is requested or how it is read. */
 const CACHE_VERSION = 'v1';
@@ -167,9 +166,9 @@ export const BODY_TARGETS: BodyTarget[] = buildBodyTargets();
 /** End of the UTC day `validUntil`, ms. */
 const endOfDayMs = (validUntil: string): number => Date.parse(`${validUntil}T00:00:00Z`) + DAY_MS;
 
-/** The targets whose Horizons record still covers the request window at `nowMs` (every target without `validUntil`). */
+/** The targets whose Horizons record still covers the request window at `nowMs` (every target without `validUntil`): the very window `bodyUrl` asks for (`horizonsWindow`, the UTC day), never cut. */
 export const activeBodyTargets = (nowMs: number, targets: readonly BodyTarget[] = BODY_TARGETS): BodyTarget[] =>
-  targets.filter((t) => t.validUntil === undefined || Math.floor(nowMs / HOUR_MS) * HOUR_MS + Math.round(t.futureDays * DAY_MS) <= endOfDayMs(t.validUntil));
+  targets.filter((t) => t.validUntil === undefined || horizonsWindow(nowMs, Math.round(t.pastDays * DAY_MS), Math.round(t.futureDays * DAY_MS))[1] <= endOfDayMs(t.validUntil));
 
 /** Cache key of one target's table: includes command, centre, step and window so a changed request never reuses older data. */
 export function bodyCacheKey(t: BodyTarget): string {
@@ -178,10 +177,10 @@ export function bodyCacheKey(t: BodyTarget): string {
 
 /**
  * Horizons API query for one body: ICRF vectors (km, km/s) relative to `t.center`, CSV, `t.stepMin` steps over the window around `nowMs`, rounded to the UTC day
- * (`horizonsWindow`: identical for every visitor of the day, so the relay's cache serves them; up to one day of rows more than `targetRows`) and cut at the end of the record (`validUntil`).
+ * (`horizonsWindow`: identical for every visitor of the day, so the relay's cache serves them; up to one day of rows more than `targetRows`).
  */
 export function bodyUrl(t: BodyTarget, nowMs: number): string {
-  const [start, stop] = horizonsWindow(nowMs, Math.round(t.pastDays * DAY_MS), Math.round(t.futureDays * DAY_MS), t.validUntil === undefined ? undefined : endOfDayMs(t.validUntil));
+  const [start, stop] = horizonsWindow(nowMs, Math.round(t.pastDays * DAY_MS), Math.round(t.futureDays * DAY_MS));
   const q = new URLSearchParams({
     format: 'json',
     COMMAND: `'${t.horizons}'`,

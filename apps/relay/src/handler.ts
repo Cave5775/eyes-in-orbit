@@ -14,7 +14,8 @@
 //   OPTIONS                                                         CORS preflight
 
 import { createMemoryCache, type CachedAnswer, type RelayCache } from './cache';
-import { createGovernor, HOUR_MS, type SourceLimits } from './governor';
+import { createGovernor, HOUR_MS, MAX_BACKOFF_MS, type SourceLimits } from './governor';
+import { celestrakShape, horizonsShape, ll2Shape, mastShape, mmgisShape, type Shape } from './shapes';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -32,6 +33,8 @@ export interface RelayOptions {
   /** clock and sleep, injected by tests */
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** a caller of a cached source waits at most this long (default 30 s, under the 45-60 s limit of a host): then 503 with Retry-After, or the stale copy; the upstream call goes on */
+  queueDeadlineMs?: number;
   timeoutMs?: number;
   maxResponseBytes?: number;
   /** total budget of one Space-Track request (login + query + logout) */
@@ -64,6 +67,10 @@ export interface CachePolicy extends SourceLimits {
   ttlMs: number;
   /** a 200 answer is kept this long (ms, from the time it was fetched); beyond `ttlMs` it is only a fallback when the upstream cannot be asked */
   keepMs: number;
+  /** the largest answer worth keeping (bytes); a larger one is passed on once, not kept, and not asked for again for `ttlMs` */
+  maxBytes: number;
+  /** the requests the app makes (shapes.ts): the canonical key of a URL it may send, null for anything else (403) */
+  shape: Shape;
   /** the 200 answers some upstreams send for an overload or a bad request must not be kept for an hour */
   valid: (body: Uint8Array) => boolean;
 }
@@ -79,6 +86,7 @@ interface AllowEntry {
 }
 
 const MIN_MS = 60_000;
+const MB = 1024 * 1024;
 const DAY_MS = 24 * HOUR_MS;
 const text = (b: Uint8Array): string => new TextDecoder().decode(b);
 function jsonOf(b: Uint8Array): any {
@@ -120,35 +128,36 @@ const ll2Valid = (b: Uint8Array): boolean => {
   return !!d && typeof d === 'object' && (Array.isArray(d.results) || typeof d.id === 'string');
 };
 
+// maxBytes is the largest answer expected: a Horizons table is about 0.1-0.3 MB, a waypoint file 0.7 MB, a launch list well under 1 MB, a CelesTrak group up to about 8 MB (`active`).
 // The cache policy of every source, in the allow-list entries (one table). The upstream budgets count our calls for all visitors together.
 // Default lifetime 1 h; an answer is kept 24 h as a fallback for an upstream that is down, over budget or backing us off.
 const HORIZONS: CachePolicy = {
   // ~80 targets (the probes and the bodies) are one set per UTC day (the engine rounds the window to the day): one hour needs at most 80 calls, 160 leaves headroom
-  source: 'horizons', ttlMs: HOUR_MS, keepMs: DAY_MS, budgetPerHour: 160, concurrency: 2, spacingMs: 400, backoffFloorMs: 15 * MIN_MS, valid: horizonsValid,
+  source: 'horizons', shape: horizonsShape, maxBytes: 2 * MB, ttlMs: HOUR_MS, keepMs: DAY_MS, budgetPerHour: 160, concurrency: 2, spacingMs: 400, backoffFloorMs: 15 * MIN_MS, valid: horizonsValid,
 };
 const MMGIS: CachePolicy = {
   // two ~600 kB files; the engine asks every 6 h
-  source: 'mmgis', ttlMs: HOUR_MS, keepMs: DAY_MS, budgetPerHour: 12, concurrency: 1, spacingMs: 1000, backoffFloorMs: HOUR_MS, valid: geoJsonValid,
+  source: 'mmgis', shape: mmgisShape, maxBytes: 4 * MB, ttlMs: HOUR_MS, keepMs: DAY_MS, budgetPerHour: 12, concurrency: 1, spacingMs: 1000, backoffFloorMs: HOUR_MS, valid: geoJsonValid,
 };
 const MAST: CachePolicy = {
-  source: 'mast', ttlMs: HOUR_MS, keepMs: DAY_MS, budgetPerHour: 60, concurrency: 2, spacingMs: 500, backoffFloorMs: 15 * MIN_MS, valid: mastValid,
+  source: 'mast', reservePerHour: 0, shape: mastShape, maxBytes: 4 * MB, ttlMs: HOUR_MS, keepMs: DAY_MS, budgetPerHour: 60, concurrency: 2, spacingMs: 500, backoffFloorMs: 15 * MIN_MS, valid: mastValid,
 };
 const CELESTRAK: CachePolicy = {
   // 2 h, not 1 h: CelesTrak answers 403 to a repeat download of a group before its data updates, about every 2 h
   // (https://celestrak.org/usage-policy.php), so a shorter lifetime would make the relay itself trigger the block. ~12 groups per 2 h; 30 an hour leaves headroom for new groups
-  source: 'celestrak', ttlMs: 2 * HOUR_MS, keepMs: DAY_MS, budgetPerHour: 30, concurrency: 1, spacingMs: 2000, backoffFloorMs: HOUR_MS, valid: celestrakValid,
+  source: 'celestrak', shape: celestrakShape, maxBytes: 16 * MB, ttlMs: 2 * HOUR_MS, keepMs: DAY_MS, budgetPerHour: 30, concurrency: 1, spacingMs: 2000, backoffFloorMs: HOUR_MS, valid: celestrakValid,
 };
 const LL2: CachePolicy = {
   // the free tier allows 15 requests an hour per IP (https://thespacedevs.com/llapi); the engine needs 2 (upcoming, previous), 10 keeps 5 spare
-  source: 'll2', ttlMs: HOUR_MS, keepMs: DAY_MS, budgetPerHour: 10, concurrency: 1, spacingMs: 2000, backoffFloorMs: 15 * MIN_MS, valid: ll2Valid,
+  source: 'll2', shape: ll2Shape, maxBytes: 2 * MB, ttlMs: HOUR_MS, keepMs: DAY_MS, budgetPerHour: 10, concurrency: 1, spacingMs: 2000, backoffFloorMs: 15 * MIN_MS, valid: ll2Valid,
 };
 
 // Exact scheme + host (no port), path prefix. POST only where the upstream needs it.
 export const ALLOW_LIST: readonly AllowEntry[] = [
-  { origin: 'https://ssd.jpl.nasa.gov', pathPrefix: '/api/horizons.api', methods: ['GET', 'HEAD', 'POST'], cache: HORIZONS },
+  { origin: 'https://ssd.jpl.nasa.gov', pathPrefix: '/api/horizons.api', methods: ['GET', 'HEAD'], cache: HORIZONS },
   // credentialed: passed through, never cached
   { origin: 'https://discosweb.esoc.esa.int', pathPrefix: '/api/', methods: ['GET', 'HEAD'], auth: true },
-  { origin: 'https://mast.stsci.edu', pathPrefix: '/api/v0/invoke', methods: ['GET', 'HEAD', 'POST'], cache: MAST },
+  { origin: 'https://mast.stsci.edu', pathPrefix: '/api/v0/invoke', methods: ['GET', 'HEAD'], cache: MAST },
   { origin: 'https://celestrak.org', pathPrefix: '/NORAD/elements/gp.php', methods: ['GET', 'HEAD'], cache: CELESTRAK },
   // the Mars rover waypoint layers (surface-sites connector). curl sees `Access-Control-Allow-Origin: *`, but Edge on the dev machine reported no such header
   // for the same URL, so they go through the relay; the map tiles are images (CORS-clean in Edge, checked) and load directly
@@ -277,6 +286,7 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
   const maxBytes = opts.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
   const budgetMs = opts.spacetrackBudgetMs ?? DEFAULT_SPACETRACK_BUDGET_MS;
   const now = opts.now ?? Date.now;
+  const queueDeadlineMs = opts.queueDeadlineMs ?? 30_000;
   const governor = createGovernor(now, opts.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))));
   const cache = opts.cache === false ? undefined : (opts.cache ?? createMemoryCache({ now }));
 
@@ -370,7 +380,7 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
       if (entry.auth) for (const [k, v] of clientAuth) headers.set(k, v);
       let r: { res: Response; release: () => void };
       try {
-        r = await call(current, { method: curMethod, headers, body: curBody }, signal);
+        r = await call(current, { method: curMethod, headers, body: curBody as RequestInit['body'] }, signal);
       } catch (e) {
         const timedOut = e instanceof Error && e.name === 'AbortError';
         return { ok: false, res: timedOut ? json(504, 'upstream timed out') : json(502, 'upstream unreachable') };
@@ -423,78 +433,73 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
   }
 
   const flights = new Map<string, Promise<Outcome>>();
-
-  async function sha256Hex(parts: Array<string | Uint8Array>): Promise<string> {
-    const enc = new TextEncoder();
-    const chunks = parts.map((p) => (typeof p === 'string' ? enc.encode(p + '\0') : p));
-    const all = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
-    let o = 0;
-    for (const c of chunks) {
-      all.set(c, o);
-      o += c.byteLength;
-    }
-    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', all))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  }
-
-  /** method class + normalised upstream URL (+ hash of the body and its type for POST). HEAD shares the GET class. */
-  async function cacheKey(method: string, href: string, body: Uint8Array | null, contentType: string): Promise<string> {
-    const u = new URL(href);
-    u.hash = '';
-    u.searchParams.sort();
-    const url = u.href;
-    return method === 'POST' ? `POST ${url} ${await sha256Hex([contentType, body ?? new Uint8Array(0)])}` : `GET ${url}`;
-  }
+  /** keys whose answer is too large to keep (until when): asking again would cost an upstream call every time */
+  const tooLarge = new Map<string, number>();
 
   const retryAfterOf = (ms: number): string => String(Math.max(1, Math.ceil(ms / 1000)));
+
+  /** A Retry-After (seconds or an HTTP date) as ms, at most 6 h; nonsense (not a number or date, zero, negative) is ignored. */
+  function retryAfterMs(v: string | null | undefined): number | undefined {
+    const s = v?.trim();
+    if (!s) return undefined;
+    const ms = /^\d{1,9}$/.test(s) ? Number(s) * 1000 : Date.parse(s) - now();
+    return Number.isFinite(ms) && ms > 0 ? Math.min(ms, MAX_BACKOFF_MS) : undefined;
+  }
+
+  /** fresh by the clock; an entry from "the future" (the clock went back) is not trusted as fresh */
+  const isFreshEntry = (e: CachedAnswer, policy: CachePolicy): boolean => {
+    const t = now();
+    return e.freshUntil > t && e.freshUntil - t <= policy.ttlMs;
+  };
 
   /** a cached answer as a response; `Age` says how old the data is, `max-age` how long a cache in front may keep it */
   function served(e: CachedAnswer, policy: CachePolicy, head: boolean): Response {
     const t = now();
-    const fresh = e.freshUntil > t;
     const headers = new Headers({
       'content-type': e.contentType,
       age: String(Math.max(0, Math.floor((t - e.storedAt) / 1000))),
-      'cache-control': `public, max-age=${fresh ? Math.max(0, Math.min(Math.ceil((e.freshUntil - t) / 1000), Math.ceil(policy.ttlMs / 1000))) : STALE_MAX_AGE_S}`,
+      'cache-control': `public, max-age=${isFreshEntry(e, policy) ? Math.max(0, Math.ceil((e.freshUntil - t) / 1000)) : STALE_MAX_AGE_S}`,
     });
-    return new Response(head ? null : e.body, { status: 200, headers });
+    return new Response(head ? null : e.body as ResponseBody, { status: 200, headers });
   }
 
   function outcomeResponse(o: Outcome, head: boolean): Response {
     const headers = new Headers({ 'cache-control': 'no-store' });
     if (o.contentType) headers.set('content-type', o.contentType);
     if (o.retryAfter) headers.set('retry-after', o.retryAfter);
-    return new Response(head || NULL_BODY_STATUS.has(o.status) ? null : o.body, { status: o.status, headers });
+    return new Response(head || NULL_BODY_STATUS.has(o.status) ? null : (o.body as ResponseBody), { status: o.status, headers });
   }
 
-  function refusal(status: 429 | 503, error: string, retryAfterMs: number): Response {
+  function refusal(status: 429 | 503, error: string, waitMs: number): Response {
     const res = json(status, error);
-    res.headers.set('retry-after', retryAfterOf(retryAfterMs));
+    res.headers.set('retry-after', retryAfterOf(waitMs));
     return res;
   }
 
+  const errorOutcome = async (res: Response): Promise<Outcome> => ({ status: res.status, contentType: 'application/json', body: new Uint8Array(await res.arrayBuffer()), failed: true });
+
   /** The one upstream call for a key: runs under the source's concurrency and spacing, never aborted by a client, fills the cache. */
   async function upstreamOnce(
-    policy: CachePolicy, first: Matched, method: string, body: Uint8Array | null, sent: Headers, key: string, store: boolean,
+    policy: CachePolicy, first: Matched, method: string, sent: Headers, key: string, store: boolean,
   ): Promise<Outcome> {
     return governor.run(policy, async (): Promise<Outcome> => {
-      const r = await fetchUpstream(first, method, body, sent, [], undefined, (e) => e.cache?.source === policy.source);
-      if (!r.ok) return { status: r.res.status, contentType: 'application/json', body: new Uint8Array(await r.res.arrayBuffer()), failed: true };
+      const r = await fetchUpstream(first, method, null, sent, [], undefined, (e) => e.cache?.source === policy.source);
+      if (!r.ok) return errorOutcome(r.res);
       const { up } = r;
       try {
         let data: Uint8Array;
         try {
-          data = method === 'HEAD' ? new Uint8Array(0) : await readCapped(up, maxBytes);
+          data = method === 'HEAD' ? new Uint8Array(0) : await readCapped(up, Math.min(policy.maxBytes, maxBytes));
         } catch (e) {
-          const res = e instanceof TooLarge ? json(502, 'upstream response too large') : json(502, 'upstream unreachable');
-          return { status: res.status, contentType: 'application/json', body: new Uint8Array(await res.arrayBuffer()), failed: true };
+          if (e instanceof TooLarge) tooLarge.set(key, now() + policy.ttlMs);
+          return errorOutcome(e instanceof TooLarge ? json(502, 'upstream response too large') : json(502, 'upstream unreachable'));
         }
         const contentType = up.headers.get('content-type') ?? undefined;
         const out: Outcome = { status: up.status, contentType, body: data, failed: up.status !== 200 };
-        const ra = up.headers.get('retry-after');
-        if (ra) out.retryAfter = ra;
+        const ra = retryAfterMs(up.headers.get('retry-after'));
+        if (ra !== undefined) out.retryAfter = retryAfterOf(ra);
         if (REFUSED_STATUS.has(up.status)) {
-          const s = Number(ra);
-          const wait = Math.max(policy.backoffFloorMs, Number.isFinite(s) && s > 0 ? s * 1000 : Math.max(0, Date.parse(ra ?? '') - now()) || 0);
+          const wait = Math.min(Math.max(policy.backoffFloorMs, ra ?? 0), MAX_BACKOFF_MS);
           governor.backOff(policy, wait);
           out.retryAfter = retryAfterOf(wait);
         } else if (up.status === 200 && method !== 'HEAD' && !policy.valid(data)) {
@@ -502,12 +507,14 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
         } else if (up.status === 200 && store && !out.failed) {
           const t = now();
           const entry: CachedAnswer = { status: 200, contentType: contentType ?? 'application/octet-stream', body: data, storedAt: t, freshUntil: t + policy.ttlMs };
+          let kept: boolean | undefined; // undefined: the cache failed (not a size matter)
           try {
-            await cache?.put(key, entry, policy.keepMs);
+            kept = await cache!.put(key, entry, policy.keepMs);
           } catch {
             /* a cache that cannot store only costs an upstream call next time */
           }
-          out.stored = entry;
+          if (kept) out.stored = entry;
+          else if (kept === false) tooLarge.set(key, now() + policy.ttlMs); // refused (too large for this cache): not claimed as stored, not asked again for an hour
         }
         return out;
       } finally {
@@ -517,16 +524,18 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
     });
   }
 
-  async function cached(req: Request, entry: Matched, policy: CachePolicy, body: Uint8Array | null, sent: Headers): Promise<Response> {
+  const LATE = Symbol('late');
+
+  async function cached(req: Request, entry: Matched, policy: CachePolicy, canon: string, sent: Headers): Promise<Response> {
     const head = req.method === 'HEAD';
-    const key = await cacheKey(head ? 'GET' : req.method, entry.href, body, req.headers.get('content-type') ?? '');
+    const key = `GET ${canon}`;
     let hit: CachedAnswer | undefined;
     try {
       hit = await cache?.get(key);
     } catch {
       hit = undefined;
     }
-    if (hit && hit.freshUntil > now()) return served(hit, policy, head);
+    if (hit && isFreshEntry(hit, policy)) return served(hit, policy, head);
 
     // from here on only the stale copy (if any) can stand in for the upstream
     const fallback = (o: Outcome | undefined, refusedBy?: Response): Response => {
@@ -534,24 +543,39 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
       return o ? outcomeResponse(o, head) : refusedBy!;
     };
 
+    const until = tooLarge.get(key);
+    if (until !== undefined) {
+      if (until > now()) return fallback(undefined, json(502, 'upstream response too large'));
+      tooLarge.delete(key);
+    }
+
     // a HEAD that finds no fresh GET answer is one cheap upstream call of its own (it fills nothing)
-    const flightKey = head ? `HEAD${key.slice(3)}` : key;
+    const flightKey = head ? `HEAD ${canon}` : key;
     let flight = flights.get(flightKey);
     if (!flight) {
-      const adm = governor.admit(policy);
+      const adm = governor.admit(policy, !!hit);
       if (!adm.ok) {
         return fallback(undefined, adm.reason === 'budget' ? refusal(429, 'relay hourly budget for this source is used up', adm.retryAfterMs) : refusal(503, 'upstream is backing off', adm.retryAfterMs));
       }
-      const started = upstreamOnce(policy, entry, head ? 'HEAD' : req.method, body, sent, key, !head).finally(() => flights.delete(flightKey));
+      const started = upstreamOnce(policy, entry, head ? 'HEAD' : req.method, sent, key, !head).finally(() => flights.delete(flightKey));
+      started.catch(() => {}); // a caller that stopped waiting must not leave an unhandled rejection
       flights.set(flightKey, started);
       flight = started;
     }
-    let o: Outcome;
+    // a caller does not wait longer than the host allows one request: the call goes on and fills the cache for the next one
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<typeof LATE>((resolve) => {
+      timer = setTimeout(() => resolve(LATE), queueDeadlineMs);
+    });
+    let o: Outcome | typeof LATE;
     try {
-      o = await flight;
+      o = await Promise.race([flight, late]);
     } catch {
       return fallback(undefined, json(502, 'relay error'));
+    } finally {
+      clearTimeout(timer);
     }
+    if (o === LATE) return fallback(undefined, refusal(503, 'upstream is slow, try again', Math.min(queueDeadlineMs, 30_000)));
     if (o.stored) return served(o.stored, policy, head);
     if (head && o.status === 200) return outcomeResponse(o, true);
     return fallback(o);
@@ -564,8 +588,15 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
     const entry = matchAllowed(target, method);
     if (!entry) return json(403, 'upstream not allowed');
 
-    // a credential is for the one upstream that takes it: the shared sources never see it and never answer from, or fill, the cache with it
-    if (entry.cache && cache && req.headers.has('authorization')) return json(400, 'credentials are not accepted for this upstream');
+    const caching = entry.cache && cache ? entry.cache : undefined;
+    let canon: string | null = null;
+    if (caching) {
+      // a credential is for the one upstream that takes it: the shared sources never see it and never answer from, or fill, the cache with it
+      if (req.headers.has('authorization')) return json(400, 'credentials are not accepted for this upstream');
+      // only the requests the app really makes: a made-up URL must not spend the shared budget or earn the relay a block
+      canon = caching.shape(new URL(entry.href), now());
+      if (!canon) return json(403, 'request not allowed');
+    }
 
     let body: Uint8Array | null = null;
     if (method === 'POST') {
@@ -577,6 +608,11 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
     }
 
     const sent = new Headers({ 'user-agent': ua });
+    if (caching) {
+      // the answer depends on the key alone: a fixed accept, nothing from the client
+      sent.set('accept', API_ACCEPT);
+      return cached(req, entry, caching, canon!, sent);
+    }
     for (const h of FORWARD_REQUEST_HEADERS) {
       const v = req.headers.get(h);
       if (v) sent.set(h, v);
@@ -584,8 +620,6 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
     // a client that asks for a page gets the API type instead; the answer is also made inert in finish()
     const accept = req.headers.get('accept');
     sent.set('accept', accept && !/html/i.test(accept) ? accept : API_ACCEPT);
-
-    if (entry.cache && cache) return cached(req, entry, entry.cache, body, sent);
 
     const clientAuth: [string, string][] = [];
     for (const h of DISCOS_ONLY_HEADERS) {

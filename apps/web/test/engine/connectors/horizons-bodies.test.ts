@@ -340,10 +340,10 @@ describe('named asteroids and Dimorphos (Horizons records of 2026-11-17)', () =>
     expect(BODY_TARGETS.filter((t) => t.validUntil).map((t) => t.bodyId)).toEqual(['DIMORPHOS']);
     const at = (iso: string) => activeBodyTargets(Date.parse(iso)).map((t) => t.bodyId);
     expect(at('2026-11-17T12:00:00Z')).toHaveLength(59);
-    expect(at('2027-06-25T12:00:00Z')).toContain('DIMORPHOS'); // window ends 2027-06-29 16:00
-    // the window reaches 4.17 days (200 steps of 30 min) past the fetch hour, so the last fetch that fits is 2027-06-26 20:00
-    expect(at('2027-06-26T20:00:00Z')).toContain('DIMORPHOS');
-    expect(at('2027-06-26T21:00:00Z')).not.toContain('DIMORPHOS');
+    expect(at('2027-06-25T12:00:00Z')).toContain('DIMORPHOS'); // the day window ends 2027-06-30 04:00
+    // the window reaches the start of the next day plus 4.17 days (200 steps of 30 min), so the last day that fits is 2027-06-25
+    expect(at('2027-06-25T23:59:00Z')).toContain('DIMORPHOS');
+    expect(at('2027-06-26T00:00:00Z')).not.toContain('DIMORPHOS');
     expect(at('2028-01-01T00:00:00Z')).toHaveLength(58);
     expect(at('2028-01-01T00:00:00Z')).toContain('ITOKAWA');
   });
@@ -626,11 +626,19 @@ describe('the body request window is shareable and covers the window', () => {
     }
   });
 
-  it('never asks past the end of a record: Dimorphos stops at the end of 2027-06-30', () => {
+  it('never asks past the end of a record: the window is never cut, Dimorphos is dropped once the day window would pass 2027-06-30', () => {
     const dimorphos = BODY_TARGETS.find((t) => t.bodyId === 'DIMORPHOS')!;
-    const p = new URL(bodyUrl(dimorphos, Date.parse('2027-06-26T20:30:00Z'))).searchParams;
-    expect(p.get('STOP_TIME')).toBe("'2027-07-01 00:00'");
-    // far from the end the window is the usual one: the start of the next day plus 200 steps of 30 min
+    // the usual window: the start of the next day plus 200 steps of 30 min
     expect(new URL(bodyUrl(dimorphos, Date.parse('2026-11-17T20:30:00Z'))).searchParams.get('STOP_TIME')).toBe("'2026-11-22 04:00'");
+    const end = Date.parse('2027-07-01T00:00:00Z');
+    const stopOf = (iso: string) => Date.parse(new URL(bodyUrl(dimorphos, Date.parse(iso))).searchParams.get('STOP_TIME')!.replace(/'/g, '').replace(' ', 'T') + ':00Z');
+    for (const iso of ['2027-06-25T00:00:00Z', '2027-06-25T23:59:00Z']) {
+      expect(stopOf(iso), iso).toBeLessThanOrEqual(end);
+      expect(activeBodyTargets(Date.parse(iso)).map((t) => t.bodyId), iso).toContain('DIMORPHOS'); // the URL it would send ends inside the record
+    }
+    for (const iso of ['2027-06-26T00:00:00Z', '2027-06-26T12:00:00Z']) {
+      expect(stopOf(iso), iso).toBeGreaterThan(end);
+      expect(activeBodyTargets(Date.parse(iso)).map((t) => t.bodyId), iso).not.toContain('DIMORPHOS');
+    }
   });
 });

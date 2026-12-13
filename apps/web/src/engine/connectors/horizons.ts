@@ -31,15 +31,13 @@ export function horizonsCacheKey(horizonsId: string, spec: HorizonsSpec = DEFAUL
 }
 
 /**
- * The request window of a table, `[START_TIME, STOP_TIME]` in ms: from the start of the UTC day minus `pastMs` to the start of the NEXT UTC day plus `futureMs`,
- * optionally cut at `endMs` (the end of the record). Rounded to the day, not the hour, so every visitor of that day sends a byte-identical
+ * The request window of a table, `[START_TIME, STOP_TIME]` in ms: from the start of the UTC day minus `pastMs` to the start of the NEXT UTC day plus `futureMs`. Rounded to the day, not the hour, so every visitor of that day sends a byte-identical
  * URL and the relay's hourly cache (and a CDN in front of it) answers all of them. Coverage of `[now - pastMs, now + futureMs]` holds at any time of
  * the day: the start is at most `pastMs` before now and the stop is at least `futureMs` after now. The price is up to one day of extra rows.
  */
-export function horizonsWindow(nowMs: number, pastMs: number, futureMs: number, endMs?: number): [number, number] {
+export function horizonsWindow(nowMs: number, pastMs: number, futureMs: number): [number, number] {
   const day = Math.floor(nowMs / DAY_MS) * DAY_MS;
-  const stop = day + DAY_MS + futureMs;
-  return [day - pastMs, endMs === undefined ? stop : Math.min(stop, endMs)];
+  return [day - pastMs, day + DAY_MS + futureMs];
 }
 
 /** `YYYY-MM-DD HH:MM` (UTC), the time format of START_TIME and STOP_TIME */

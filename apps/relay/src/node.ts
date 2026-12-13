@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { RelayCache } from './cache';
 import { createRelay, type FetchLike } from './handler';
 import { nodeListener } from './adapter';
 import { resolveStatic } from './static';
@@ -13,10 +14,12 @@ export interface NodeServerOptions {
   webDist: string;
   fetch?: FetchLike;
   allowedOrigins?: string[] | '*';
+  /** the relay's answer cache (default: in memory); `false` turns the cache and the request-shape check off */
+  cache?: RelayCache | false;
 }
 
 export function createNodeServer(opts: NodeServerOptions): Server {
-  const relay = nodeListener(createRelay({ fetch: opts.fetch ?? ((u, i) => fetch(u, i)), allowedOrigins: opts.allowedOrigins }));
+  const relay = nodeListener(createRelay({ fetch: opts.fetch ?? ((u, i) => fetch(u, i)), allowedOrigins: opts.allowedOrigins, cache: opts.cache }));
   return createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
     if (path === '/relay' || path.startsWith('/relay/')) {

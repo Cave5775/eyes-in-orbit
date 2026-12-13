@@ -66,7 +66,7 @@ An npm workspaces monorepo:
 ## More documentation
 
 - [Reference](docs/reference.md): every feature, control, setting, data source and known issue in detail.
-- [Standard: where data is fetched](docs/reference.md#standard-where-data-is-fetched): rate-limited APIs through the relay's hourly cache, streaming data direct, credentials never cached.
+- [Standard: where data is fetched](docs/reference.md#standard-where-data-is-fetched): rate-limited APIs through the relay's hourly cache, streaming data direct, credentials never cached, a new cached source needs its request shape registered.
 - [Data-worker contract](docs/CONTRACT.md): the methods, messages, topics and errors between the page and the data engine, and entity conventions.
 - [Frames of reference](docs/frames.md): how the frame, lock and orbit-line rules work, and the sky pointing maths.
 - [Models](docs/models.md): how an object gets its shape (sphere, ellipsoid, procedural model, glb mesh), the body surface maps, and how assets are loaded and freed.

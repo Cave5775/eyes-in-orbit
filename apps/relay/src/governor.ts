@@ -15,7 +15,12 @@ export interface SourceLimits {
   spacingMs: number;
   /** after the upstream answered 403/429/503 no call for this long, or its Retry-After when that is longer (ms) */
   backoffFloorMs: number;
+  /** of the hourly budget, this many calls are kept for URLs that are already in the cache (a refresh of a known one), so new URLs cannot starve them (default a quarter) */
+  reservePerHour?: number;
 }
+
+/** no back-off lasts longer than this, whatever the upstream or a clock jump says */
+export const MAX_BACKOFF_MS = 6 * HOUR_MS;
 
 export type Admission = { ok: true } | { ok: false; reason: 'budget' | 'backoff'; retryAfterMs: number };
 
@@ -29,8 +34,8 @@ interface State {
 }
 
 export interface Governor {
-  /** reserves one call of the budget, or says when asking again can work */
-  admit(limits: SourceLimits): Admission;
+  /** reserves one call of the budget, or says when asking again can work; `known`: the URL is in the cache (fresh-expired or stale), so it may use the reserved part too */
+  admit(limits: SourceLimits, known: boolean): Admission;
   /** runs `fn` once a concurrency slot and the spacing gap allow */
   run<T>(limits: SourceLimits, fn: () => Promise<T>): Promise<T>;
   /** the upstream refused: no calls for `ms` */
@@ -68,12 +73,21 @@ export function createGovernor(now: () => number, sleep: (ms: number) => Promise
   }
 
   return {
-    admit(l) {
+    admit(l, known) {
       const s = stateOf(l.source);
       const t = now();
+      // the clock went back: nothing recorded in its "future" counts, or the budget would stay used up for as long as the jump
+      if (s.blockedUntil > t + MAX_BACKOFF_MS) s.blockedUntil = t + MAX_BACKOFF_MS;
+      if (s.stamps.length && s.stamps[s.stamps.length - 1] > t) s.stamps = s.stamps.filter((x) => x <= t);
+      if (s.lastStart > t) s.lastStart = t;
       if (s.blockedUntil > t) return { ok: false, reason: 'backoff', retryAfterMs: s.blockedUntil - t };
       while (s.stamps.length && s.stamps[0] <= t - HOUR_MS) s.stamps.shift();
-      if (s.stamps.length >= l.budgetPerHour) return { ok: false, reason: 'budget', retryAfterMs: s.stamps[0] + HOUR_MS - t };
+      const reserve = l.reservePerHour ?? Math.ceil(l.budgetPerHour / 4);
+      const cap = known ? l.budgetPerHour : Math.max(0, l.budgetPerHour - reserve);
+      if (s.stamps.length >= cap) {
+        const oldest = s.stamps[Math.max(0, s.stamps.length - cap)] ?? t;
+        return { ok: false, reason: 'budget', retryAfterMs: Math.max(1000, oldest + HOUR_MS - t) };
+      }
       s.stamps.push(t);
       return { ok: true };
     },
@@ -92,7 +106,7 @@ export function createGovernor(now: () => number, sleep: (ms: number) => Promise
     },
     backOff(l, ms) {
       const s = stateOf(l.source);
-      s.blockedUntil = Math.max(s.blockedUntil, now() + ms);
+      s.blockedUntil = Math.max(s.blockedUntil, now() + Math.min(ms, MAX_BACKOFF_MS));
     },
   };
 }

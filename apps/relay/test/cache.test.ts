@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMemoryCache, type CachedAnswer } from '../src/cache';
 import { ALLOW_LIST, createRelay, matchAllowed, type FetchLike, type RelayOptions } from '../src/handler';
+import { HORIZONS_TARGETS } from '../src/shapes-data';
 
 const HOUR = 3_600_000;
 const T0 = Date.UTC(2026, 11, 13, 10, 0, 0);
@@ -19,11 +20,33 @@ function setup(answer: (url: string, init: RequestInit | undefined, n: number) =
 
 const rel = (u: string) => `http://app.test/relay?url=${encodeURIComponent(u)}`;
 const get = (u: string, init?: RequestInit) => new Request(rel(u), init);
-const hz = (id: string | number) => `https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27${id}%27`;
+const DAY = 86_400_000;
+const hzTime = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+/** the request the engine sends for target `i` on the UTC day `shift` days from the day of T0 (every one is a request the relay accepts) */
+const hz = (i: number, shift = 0): string => {
+  const [command, center, step, past, future] = HORIZONS_TARGETS[i];
+  const day = Math.floor(T0 / DAY) * DAY + shift * DAY;
+  const q = new URLSearchParams({
+    format: 'json', COMMAND: `'${command}'`, OBJ_DATA: 'NO', MAKE_EPHEM: 'YES', EPHEM_TYPE: 'VECTORS', CENTER: `'${center}'`, REF_PLANE: 'FRAME',
+    START_TIME: `'${hzTime(day - past)}'`, STOP_TIME: `'${hzTime(day + DAY + future)}'`, STEP_SIZE: `'${step} m'`, VEC_TABLE: '2', CSV_FORMAT: 'YES', OUT_UNITS: 'KM-S',
+  });
+  return `https://ssd.jpl.nasa.gov/api/horizons.api?${q}`;
+};
+const mast = (target: string) =>
+  `https://mast.stsci.edu/api/v0/invoke?request=${encodeURIComponent(JSON.stringify({
+    service: 'Mast.Caom.Filtered', format: 'json',
+    params: {
+      columns: 'obs_collection,instrument_name,filters,target_name,t_min,t_exptime,obs_id,obsid,jpegURL,proposal_id,calib_level',
+      filters: [{ paramName: 'obs_collection', values: ['HST'] }, { paramName: 'dataproduct_type', values: ['image'] }, { paramName: 'target_name', values: [target] }, { paramName: 't_min', values: [{ min: 56000, max: 99999 }] }],
+    },
+    pagesize: 1000, page: 1,
+  }))}`;
 const HZ_OK = JSON.stringify({ result: 'header\n$$SOE\n2461000.5, A.D. 2026-Dec-13 00:00:00.0000, 1, 2, 3, 4, 5, 6,\n$$EOE\n' });
 const hzOk = () => new Response(HZ_OK, { status: 200, headers: { 'content-type': 'application/json' } });
-const CT = 'https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json';
-const LL2 = (n: number) => `https://ll.thespacedevs.com/2.3.0/launches/upcoming/?limit=${n}&mode=detailed`;
+const group = (g: string) => `https://celestrak.org/NORAD/elements/gp.php?GROUP=${g}&FORMAT=json`;
+const CT = group('stations');
+const LL2_UP = 'https://ll.thespacedevs.com/2.3.0/launches/upcoming/?limit=15&mode=detailed&ordering=net';
+const LL2_PREV = 'https://ll.thespacedevs.com/2.3.0/launches/previous/?limit=10&mode=detailed&ordering=-net';
 const LL2_OK = JSON.stringify({ count: 1, results: [{ id: 'a' }] });
 const json = (body: string, init: ResponseInit = {}) => new Response(body, { status: 200, headers: { 'content-type': 'application/json' }, ...init });
 const deferred = () => {
@@ -35,49 +58,49 @@ const deferred = () => {
 describe('relay cache: lifetime', () => {
   it('answers the second request of the hour from the cache, then asks the upstream again after an hour', async () => {
     const { relay, calls, clock } = setup(hzOk);
-    const a = await relay(get(hz(499)));
+    const a = await relay(get(hz(0)));
     expect(a.status).toBe(200);
     expect(await a.text()).toBe(HZ_OK);
     expect(a.headers.get('age')).toBe('0');
     expect(a.headers.get('cache-control')).toBe('public, max-age=3600');
     clock.t += 10 * 60_000;
-    const b = await relay(get(hz(499)));
+    const b = await relay(get(hz(0)));
     expect(await b.text()).toBe(HZ_OK);
     expect(b.headers.get('age')).toBe('600');
     expect(b.headers.get('cache-control')).toBe('public, max-age=3000');
     expect(calls).toHaveLength(1);
     clock.t += 51 * 60_000;
-    await relay(get(hz(499)));
+    await relay(get(hz(0)));
     expect(calls).toHaveLength(2);
   });
 
-  it('is keyed by the normalised URL (parameter order) and by the body for POST, and HEAD is answered from the GET entry', async () => {
+  it('is keyed by the canonical validated request (parameter order is irrelevant), and HEAD is answered from the GET entry', async () => {
     const { relay, calls } = setup(hzOk);
-    await relay(get('https://ssd.jpl.nasa.gov/api/horizons.api?b=2&a=1'));
-    await relay(get('https://ssd.jpl.nasa.gov/api/horizons.api?a=1&b=2'));
+    const u = new URL(hz(0));
+    const reordered = `${u.origin}${u.pathname}?${[...u.searchParams].reverse().map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')}`;
+    await relay(get(hz(0)));
+    await relay(get(reordered));
     expect(calls).toHaveLength(1);
-    const head = await relay(get('https://ssd.jpl.nasa.gov/api/horizons.api?a=1&b=2', { method: 'HEAD' }));
+    const head = await relay(get(hz(0), { method: 'HEAD' }));
     expect(head.status).toBe(200);
     expect(await head.text()).toBe('');
     expect(head.headers.get('age')).toBe('0');
     expect(calls).toHaveLength(1);
-
-    const mast = JSON.stringify({ status: 'COMPLETE', data: [] });
-    const m = setup(() => json(mast));
-    const post = (body: string) => new Request(rel('https://mast.stsci.edu/api/v0/invoke'), { method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
-    await m.relay(post('request=1'));
-    await m.relay(post('request=2'));
-    await m.relay(post('request=1'));
-    expect(m.calls.map((c) => c.body)).toEqual(['request=1', 'request=2']);
+    // different requests are different entries
+    const m = setup(() => json(JSON.stringify({ status: 'COMPLETE', data: [] })));
+    await m.relay(get(mast('JUPITER')));
+    await m.relay(get(mast('MARS')));
+    await m.relay(get(mast('JUPITER')));
+    expect(m.calls).toHaveLength(2);
   });
 
   it('keeps CelesTrak for 2 h (its own rule), Launch Library 2 for 1 h', async () => {
     const { relay, calls, clock } = setup((url) => (url.includes('celestrak') ? json('[{"OBJECT_NAME":"ISS"}]') : json(LL2_OK)));
     await relay(get(CT));
-    await relay(get(LL2(15)));
+    await relay(get(LL2_UP));
     clock.t += 90 * 60_000;
     expect((await relay(get(CT))).headers.get('cache-control')).toBe('public, max-age=1800');
-    await relay(get(LL2(15)));
+    await relay(get(LL2_UP));
     expect(calls.map((c) => new URL(c.url).hostname)).toEqual(['celestrak.org', 'll.thespacedevs.com', 'll.thespacedevs.com']);
     clock.t += 31 * 60_000;
     await relay(get(CT));
@@ -85,9 +108,11 @@ describe('relay cache: lifetime', () => {
   });
 
   it('allow-lists Launch Library 2 for the launch lists only, GET and HEAD', () => {
-    expect(matchAllowed(LL2(15), 'GET')).not.toBeNull();
-    expect(matchAllowed('https://ll.thespacedevs.com/2.3.0/launches/previous/?limit=10', 'HEAD')).not.toBeNull();
-    expect(matchAllowed(LL2(15), 'POST')).toBeNull();
+    expect(matchAllowed(LL2_UP, 'GET')).not.toBeNull();
+    expect(matchAllowed(LL2_PREV, 'HEAD')).not.toBeNull();
+    expect(matchAllowed(LL2_UP, 'POST')).toBeNull();
+    expect(matchAllowed(hz(0), 'POST')).toBeNull(); // the app only reads Horizons and MAST: no POST for the cached sources
+    expect(matchAllowed(mast('MARS'), 'POST')).toBeNull();
     expect(matchAllowed('https://ll.thespacedevs.com/2.3.0/astronauts/', 'GET')).toBeNull();
     expect(matchAllowed('https://ll.thespacedevs.com/', 'GET')).toBeNull();
   });
@@ -98,7 +123,9 @@ describe('relay cache: lifetime', () => {
     expect(bySource.get('celestrak')!.ttlMs).toBe(2 * HOUR);
     for (const [s, p] of bySource) if (s !== 'celestrak') expect(p.ttlMs).toBe(HOUR);
     expect(bySource.get('ll2')!.budgetPerHour).toBeLessThan(15);
-    expect(bySource.get('horizons')!.budgetPerHour).toBeGreaterThanOrEqual(80 * 1.5);
+    const hzp = bySource.get('horizons')!;
+    expect(hzp.budgetPerHour - Math.ceil(hzp.budgetPerHour / 4)).toBeGreaterThanOrEqual(80); // a full set of new targets fits beside the reserve
+    expect([...bySource.values()].every((p) => typeof p.shape === 'function' && p.maxBytes > 0)).toBe(true);
     expect(ALLOW_LIST.filter((e) => e.auth).every((e) => !e.cache)).toBe(true);
   });
 });
@@ -150,37 +177,74 @@ describe('relay cache: single flight and the total bound', () => {
     expect(calls).toHaveLength(160);
   });
 
-  it('answers 429 with Retry-After and makes no upstream call once the hourly budget of a source is used up', async () => {
-    const { relay, calls, clock } = setup(() => json(LL2_OK));
-    for (let i = 0; i < 10; i++) expect((await relay(get(LL2(i + 1)))).status).toBe(200);
-    expect(calls).toHaveLength(10);
-    const over = await relay(get(LL2(99)));
+  it('answers 429 with Retry-After and makes no upstream call once the hourly budget for NEW requests is used up; a cached answer is still served', async () => {
+    const { relay, calls, clock } = setup(hzOk);
+    // 79 targets on 3 days: 237 distinct valid requests; the budget of 160 keeps 40 for URLs already known, so 120 new ones fit
+    const keys: string[] = [];
+    for (let shift = -1; shift <= 1; shift++) for (let i = 0; i < HORIZONS_TARGETS.length; i++) keys.push(hz(i, shift));
+    let n = 0;
+    while ((await relay(get(keys[n]))).status === 200) n++;
+    expect(n).toBe(120);
+    expect(calls).toHaveLength(120);
+    const over = await relay(get(keys[n]));
     expect(over.status).toBe(429);
     expect(over.headers.get('cache-control')).toBe('no-store');
     expect(Number(over.headers.get('retry-after'))).toBeGreaterThan(0);
     expect(Number(over.headers.get('retry-after'))).toBeLessThanOrEqual(3600);
-    expect(calls).toHaveLength(10);
-    // a cached answer is still served, and the budget returns as the hour rolls
-    expect((await relay(get(LL2(1)))).status).toBe(200);
+    expect(calls).toHaveLength(120);
+    expect((await relay(get(keys[0]))).status).toBe(200); // fresh answers are still served
     clock.t += HOUR + 1000;
-    expect((await relay(get(LL2(99)))).status).toBe(200);
-    expect(calls).toHaveLength(11);
+    expect((await relay(get(keys[n]))).status).toBe(200);
+  });
+
+  it('keeps part of the budget for refreshing URLs already in the cache: new URLs cannot starve them', async () => {
+    const cache = createMemoryCache();
+    const keys: string[] = [];
+    for (let shift = -1; shift <= 1; shift++) for (let i = 0; i < HORIZONS_TARGETS.length; i++) keys.push(hz(i, shift));
+    // earlier, one request was answered and kept
+    const first = setup(hzOk, { cache });
+    await first.relay(get(keys[0]));
+    // two hours later (the entry is stale; a new relay instance has an empty budget): new URLs use up their share of the budget...
+    const second = setup(hzOk, { cache });
+    second.clock.t = T0 + 2 * HOUR;
+    let n = 1;
+    while ((await second.relay(get(keys[n]))).status === 200) n++;
+    expect(n - 1).toBe(120);
+    expect((await second.relay(get(keys[n]))).status).toBe(429);
+    // ...but the known one still gets its refresh
+    const refreshed = await second.relay(get(keys[0]));
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.headers.get('age')).toBe('0');
+    expect(second.calls).toHaveLength(121);
   });
 
   it('serves the stale copy when the budget is used up and the entry has expired', async () => {
-    const group = (n: number) => `https://celestrak.org/NORAD/elements/gp.php?GROUP=g${n}&FORMAT=json`;
-    const { relay, calls, clock } = setup(() => json('[{"x":1}]'));
-    await relay(get(group(0)));
-    clock.t += 100 * 60_000;
-    for (let i = 1; i <= 29; i++) expect((await relay(get(group(i)))).status).toBe(200);
-    expect(calls).toHaveLength(30);
-    clock.t += 22 * 60_000; // group 0 is 2 h 2 min old, the budget window still holds the 29 newer calls and one more is the last
-    expect((await relay(get(group(30)))).status).toBe(200);
-    const stale = await relay(get(group(0)));
+    const cache = createMemoryCache();
+    const first = setup(hzOk, { cache });
+    await first.relay(get(hz(0)));
+    // two hours later the upstream refuses (the source backs off): the expired entry stands in
+    const r = setup(() => new Response('no', { status: 429 }), { cache });
+    r.clock.t = T0 + 2 * HOUR;
+    await r.relay(get(hz(1)));
+    const stale = await r.relay(get(hz(0)));
+    expect(r.calls).toHaveLength(1);
     expect(stale.status).toBe(200);
     expect(stale.headers.get('cache-control')).toBe('public, max-age=60');
-    expect(Number(stale.headers.get('age'))).toBeGreaterThan(7200);
-    expect(calls).toHaveLength(31);
+    expect(Number(stale.headers.get('age'))).toBeGreaterThan(3600);
+  });
+
+  it('refuses requests the app never makes before the cache, the budget or the upstream (they cost nothing)', async () => {
+    const { relay, calls } = setup(hzOk);
+    for (let i = 0; i < 300; i++) {
+      const junk = [
+        `https://ll.thespacedevs.com/2.3.0/launches/upcoming/?limit=${i + 1}&mode=detailed`, group(`junk${i}`), `${hz(0)}&x=${i}`, mast(`bad;name${i}`),
+        `https://mars.nasa.gov/mmgis-maps/M20/Layers/json/${i}.json`,
+      ];
+      for (const u of junk) expect((await relay(get(u))).status).toBe(403);
+    }
+    expect(calls).toHaveLength(0);
+    for (let i = 0; i < HORIZONS_TARGETS.length; i++) expect((await relay(get(hz(i)))).status).toBe(200); // the whole real set still fits
+    expect(calls).toHaveLength(HORIZONS_TARGETS.length);
   });
 
   it('runs at most the source concurrency at once and spaces the call starts', async () => {
@@ -195,13 +259,41 @@ describe('relay cache: single flight and the total bound', () => {
         peak = Math.max(peak, ++active);
         await new Promise((r) => setTimeout(r, 5));
         active--;
-        return json(LL2_OK);
+        return json('[{"x":1}]');
       },
     });
-    await Promise.all([1, 2, 3, 4].map((i) => relay(get(LL2(i)))));
+    await Promise.all(['stations', 'starlink', 'active', 'beidou'].map((g) => relay(get(group(g)))));
     expect(peak).toBe(1);
     for (let i = 1; i < starts.length; i++) expect(starts[i] - starts[i - 1]).toBeGreaterThanOrEqual(2000);
   });
+
+  it('does not let a caller wait longer than the deadline: 503 with Retry-After while the call goes on and fills the cache', async () => {
+    const d = deferred();
+    const { relay, calls } = setup(() => d.promise, { queueDeadlineMs: 30 });
+    const slow = await relay(get(hz(0)));
+    expect(slow.status).toBe(503);
+    expect(Number(slow.headers.get('retry-after'))).toBeGreaterThan(0);
+    d.resolve(hzOk());
+    await new Promise((r) => setTimeout(r, 20));
+    const next = await relay(get(hz(0)));
+    expect(next.status).toBe(200);
+    expect(next.headers.get('cache-control')).toMatch(/^public, max-age=/);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a clock that jumps back does not freeze the budget or keep a "future" entry fresh', async () => {
+    const { relay, calls, clock } = setup(hzOk);
+    await relay(get(hz(0)));
+    clock.t -= 3 * DAY; // the host clock was corrected backwards
+    const day = (await relay(get(hz(0, -3)))); // a request that is valid at the new time
+    expect(day.status).toBe(200);
+    const again = await relay(get(hz(0, -3)));
+    expect(again.status).toBe(200);
+    expect(calls).toHaveLength(2);
+    // the first entry says "fresh until T0 + 1 h" which is 3 days away now: not trusted as fresh, but the budget is not held up by its stamp
+    for (let i = 1; i <= 100; i++) expect((await relay(get(hz(i % 79, -3)))).status).toBe(200);
+  });
+
 });
 
 describe('relay cache: upstream trouble', () => {
@@ -227,7 +319,7 @@ describe('relay cache: upstream trouble', () => {
     expect(first.status).toBe(429);
     expect(first.headers.get('retry-after')).toBe('7200');
     expect(first.headers.get('cache-control')).toBe('no-store');
-    const other = await relay(get('https://celestrak.org/NORAD/elements/gp.php?GROUP=visual&FORMAT=json'));
+    const other = await relay(get(group('starlink')));
     expect(other.status).toBe(503);
     expect(Number(other.headers.get('retry-after'))).toBe(7200);
     expect(calls).toHaveLength(1);
@@ -241,7 +333,7 @@ describe('relay cache: upstream trouble', () => {
     const r = await relay(get(hz(1)));
     expect(r.headers.get('retry-after')).toBe(String(15 * 60));
     expect((await relay(get(hz(2)))).status).toBe(503);
-    expect((await relay(get(LL2(1)))).status).toBe(200);
+    expect((await relay(get(LL2_UP))).status).toBe(200);
     expect(calls).toHaveLength(2);
   });
 
@@ -278,15 +370,57 @@ describe('relay cache: upstream trouble', () => {
     const big = setup(hzOk, { maxResponseBytes: 20 });
     expect((await big.relay(get(hz(1)))).status).toBe(502);
     expect((await big.relay(get(hz(1)))).status).toBe(502);
-    expect(big.calls).toHaveLength(2);
+    expect(big.calls).toHaveLength(1); // not asked again for an hour: it cannot be kept
+  });
+});
+
+describe('relay cache: what the upstream sees and says', () => {
+  it('clamps an upstream Retry-After to 6 h and ignores nonsense', async () => {
+    const t = (ra: string | null) => setup(() => new Response('x', { status: 429, headers: ra === null ? {} : { 'retry-after': ra } }));
+    const huge = t('999999999');
+    expect((await huge.relay(get(CT))).headers.get('retry-after')).toBe(String(6 * 3600));
+    expect((await huge.relay(get(group('starlink')))).headers.get('retry-after')).toBe(String(6 * 3600));
+    const date = t(new Date(T0 + 30 * 24 * HOUR).toUTCString());
+    expect((await date.relay(get(CT))).headers.get('retry-after')).toBe(String(6 * 3600));
+    for (const bad of ['soon', '-5', '0', 'NaN', '1e99', '']) {
+      const r = t(bad);
+      expect((await r.relay(get(CT))).headers.get('retry-after'), bad).toBe(String(3600)); // the source's own floor
+    }
+    const short = t(new Date(T0 + 10 * 60_000).toUTCString());
+    expect((await short.relay(get(CT))).headers.get('retry-after')).toBe(String(3600)); // a date shorter than the floor: the floor
+  });
+
+  it('sends a fixed accept and no client content-type or other header, so the answer depends on the key alone', async () => {
+    const { relay, calls } = setup(hzOk);
+    await relay(get(hz(0), { headers: { accept: 'text/plain', 'content-type': 'application/x-evil', cookie: 'a=b', 'x-custom': '1', origin: 'http://x.test' } }));
+    await relay(get(hz(1), { headers: { accept: 'text/html' } }));
+    for (const c of calls) {
+      expect(c.headers.get('accept')).toBe('application/json, text/plain;q=0.9, */*;q=0.1');
+      expect(c.headers.get('content-type')).toBeNull();
+      expect(c.headers.get('cookie')).toBeNull();
+      expect(c.headers.get('x-custom')).toBeNull();
+    }
+  });
+
+  it('an answer over the per-entry cap of the cache is not reported as kept (no Age, no max-age) and is not asked for again', async () => {
+    const small = createMemoryCache({ maxBytes: 1_000_000, maxEntryBytes: 50, now: () => T0 });
+    const { relay, calls } = setup(hzOk, { cache: small });
+    const a = await relay(get(hz(0)));
+    expect(a.status).toBe(200);
+    expect(await a.text()).toBe(HZ_OK);
+    expect(a.headers.get('age')).toBeNull();
+    expect(a.headers.get('cache-control')).toBe('no-store');
+    const b = await relay(get(hz(0)));
+    expect(b.status).toBe(502);
+    expect(calls).toHaveLength(1);
   });
 });
 
 describe('relay cache: credentials are never cached or shared', () => {
   it('refuses an Authorization header on a cached source without calling the upstream or touching the cache', async () => {
     const { relay, calls } = setup(() => json(LL2_OK));
-    await relay(get(LL2(1)));
-    const res = await relay(get(LL2(1), { headers: { authorization: 'Token secret' } }));
+    await relay(get(LL2_UP));
+    const res = await relay(get(LL2_UP, { headers: { authorization: 'Token secret' } }));
     expect(res.status).toBe(400);
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(await res.text()).not.toContain('secret');
@@ -366,10 +500,10 @@ describe('relay cache: per-request headers on a cached answer', () => {
 describe('relay cache: redirects are re-checked', () => {
   it('follows a redirect inside the same source and caches the final answer', async () => {
     const { relay, calls } = setup((url) =>
-      url.endsWith('GROUP=a') ? new Response(null, { status: 302, headers: { location: 'https://celestrak.org/NORAD/elements/gp.php?GROUP=b' } }) : json('[{"x":1}]'),
+      url.includes('GROUP=stations') ? new Response(null, { status: 302, headers: { location: 'https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink&FORMAT=json' } }) : json('[{"x":1}]'),
     );
-    expect((await relay(get('https://celestrak.org/NORAD/elements/gp.php?GROUP=a'))).status).toBe(200);
-    await relay(get('https://celestrak.org/NORAD/elements/gp.php?GROUP=a'));
+    expect((await relay(get(group('stations')))).status).toBe(200);
+    await relay(get(group('stations')));
     expect(calls).toHaveLength(2);
   });
 

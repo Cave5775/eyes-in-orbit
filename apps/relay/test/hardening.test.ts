@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { createRelay as createCachingRelay, matchAllowed, type FetchLike, type RelayOptions } from '../src/handler';
 
 // these tests are about the pass-through plumbing (headers, limits, redirects, CORS): the cache is off there; cache.test.ts covers the cache
+import { allowPostForTests } from './post-entry';
+
+allowPostForTests();
 const createRelay = (o: RelayOptions) => createCachingRelay({ cache: false, ...o });
 
 interface Call {
