@@ -233,18 +233,31 @@ async function dropGeneration(store: KvStore, gen: number): Promise<void> {
 }
 
 /** Write a packed container as a new generation of chunk rows, then the meta row, then drop the older generations. */
-async function storePacked(store: KvStore, bytes: Uint8Array, now: number): Promise<StoredMeta> {
+export async function storePacked(store: KvStore, bytes: Uint8Array, now: number): Promise<StoredMeta> {
   const u = readContainer(bytes);
   const gen = now;
   const old = (await store.get<StoredMeta>(MPCORB_META_KEY))?.value;
   const orphan = (await store.get<{ gen: number }>(MPCORB_PENDING_KEY))?.value;
-  await store.put(MPCORB_PENDING_KEY, { gen }, MPCORB_TTL_MS, now);
   const chunks = Math.ceil(u.count / CHUNK_SIZE);
   const chunkBytes: number[] = [];
-  for (let k = 0; k < chunks; k++) {
-    const chunk = sliceOrbits(u, k * CHUNK_SIZE, (k + 1) * CHUNK_SIZE);
-    chunkBytes.push(chunk.length);
-    await store.putBlob(mpcorbChunkKey(gen, k), chunk, MPCORB_TTL_MS, now);
+  let marked = false;
+  try {
+    await store.put(MPCORB_PENDING_KEY, { gen }, MPCORB_TTL_MS, now);
+    marked = true;
+    for (let k = 0; k < chunks; k++) {
+      const chunk = sliceOrbits(u, k * CHUNK_SIZE, (k + 1) * CHUNK_SIZE);
+      chunkBytes.push(chunk.length);
+      await store.putBlob(mpcorbChunkKey(gen, k), chunk, MPCORB_TTL_MS, now);
+    }
+    // every chunk must still be there (a full store may have evicted rows): a commit over missing rows would read as no catalogue
+    for (let k = 0; k < chunks; k++) {
+      if ((await store.blobInfo(mpcorbChunkKey(gen, k)))?.bytes !== chunkBytes[k]) throw new Error(`minor planet chunk ${k} is gone before the commit`);
+    }
+  } catch (err) {
+    // the refresh failed: its own partial rows go, the old complete set stays readable
+    await dropGeneration(store, gen).catch(() => undefined);
+    if (marked) await store.delete(MPCORB_PENDING_KEY).catch(() => undefined);
+    throw err;
   }
   const meta: StoredMeta = {
     ...u.meta, count: u.count, gen, chunks, chunkSize: CHUNK_SIZE, bytes: chunkBytes.reduce((a, b) => a + b, 0), chunkBytes, fetchedAt: now,

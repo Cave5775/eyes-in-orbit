@@ -1,6 +1,8 @@
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
+import { MPCORB_SAMPLE } from '@eio/core';
 import { putGate, readBackoff, backoffKey } from '../../src/engine/backoff';
-import { MPCORB_META_KEY, MPCORB_PENDING_KEY, mpcorbChunkKey, storedMinorPlanets, type StoredMeta } from '../../src/engine/connectors/minor-planets';
+import { MPCORB_META_KEY, MPCORB_PENDING_KEY, mpcorbChunkKey, packMpcorbStream, storePacked, storedMinorPlanets, type StoredMeta } from '../../src/engine/connectors/minor-planets';
 import { guardedFetch } from '../../src/engine/net/guarded-fetch';
 import { Limiter, limitKey } from '../../src/engine/net/limiter';
 import type { SourceLimit } from '../../src/engine/net/limits';
@@ -10,6 +12,7 @@ import { GIBS_TILE_PREFIX, MMGIS_TILE_PREFIX } from '../../src/engine/tiles';
 import { textureKey } from '../../src/engine/textures';
 
 const T0 = Date.parse('2026-11-01T10:00:00Z');
+const GZ = gzipSync(Buffer.from(MPCORB_SAMPLE, 'latin1'));
 const quota = () => new DOMException('full', 'QuotaExceededError');
 
 /** a store whose writes can be made to fail the way a full IndexedDB does */
@@ -111,7 +114,7 @@ class CapKv extends MemoryKv {
   constructor(readonly cap: number) { super(); }
   private async used(): Promise<number> {
     let n = 0;
-    for (const p of ['gibs-tile:', 'mmgis-tile:', 'texture:', 'mpcorb:', 'other:']) n += (await this.blobStats(p)).bytes;
+    for (const p of ['gibs-tile:', 'mmgis-tile:', 'texture:', 'mpcorb:', 'other:', 'credential:', 'limit:']) n += (await this.blobStats(p)).bytes;
     return n;
   }
   override async putBlob(key: string, data: Uint8Array, ttlMs: number, fetchedAt?: number): Promise<void> {
@@ -135,10 +138,11 @@ async function seedTiles(kv: KvStore, n: number, size = 100) {
 }
 
 describe('quota relief', () => {
-  const rigCap = (cap: number) => {
+  const free: <T>(n: string, fn: () => Promise<T>) => Promise<T | undefined> = (_n, fn) => fn(); // no download holds the lock
+  const rigCap = (cap: number, tryLock: Parameters<typeof createQuotaRelief>[0]['tryLock'] = free) => {
     const kv = new CapKv(cap);
     const changed = vi.fn();
-    kv.hook = createQuotaRelief({ store: () => kv, onMinorPlanetsChanged: changed });
+    kv.hook = createQuotaRelief({ store: () => kv, onMinorPlanetsChanged: changed, tryLock });
     return { kv, changed };
   };
 
@@ -159,7 +163,7 @@ describe('quota relief', () => {
     await seedMinorPlanets(kv, 5, 2, 100);
     await kv.putBlob(textureKey('MARS'), bytes(300), 1e9, T0);
     await seedTiles(kv, 5, 100); // 200 + 300 + 500 = 1000
-    await kv.putBlob('other:1', bytes(900), 1e9, T0); // needs nearly everything
+    await kv.putBlob('credential:x', bytes(900), 1e9, T0); // needs nearly everything
     expect((await kv.blobStats(GIBS_TILE_PREFIX)).bytes + (await kv.blobStats(MMGIS_TILE_PREFIX)).bytes).toBe(0);
     expect((await kv.blobStats('texture:')).bytes).toBe(0);
     expect(await kv.get(MPCORB_META_KEY)).toBeUndefined();
@@ -178,17 +182,49 @@ describe('quota relief', () => {
     expect(changed).not.toHaveBeenCalled();
   });
 
-  it('a failing chunk write spares its own generation and frees the old one', async () => {
-    const { kv } = rigCap(1000);
-    await seedMinorPlanets(kv, 5, 4, 100); // old set: 400
-    const gen = 9;
-    await kv.put(MPCORB_PENDING_KEY, { gen }, 1e9, gen);
-    for (let k = 0; k < 6; k++) await kv.putBlob(mpcorbChunkKey(gen, k), bytes(100), 1e9, gen); // 600 more: now 1000
-    await kv.putBlob(mpcorbChunkKey(gen, 6), bytes(100), 1e9, gen); // full: frees the old generation
+  it('a refresh that does not fit fails and leaves the old complete set readable, its own partial rows cleaned up', async () => {
+    const { bytes: packed } = await packMpcorbStream(new Blob([GZ]).stream(), { builtAt: T0 });
+    const { kv } = rigCap(100 * 2 + 50);
+    await seedMinorPlanets(kv, 5, 2, 100);
+    await expect(storePacked(kv, packed, T0 + 1000)).rejects.toThrow();
+    expect(await storedMinorPlanets(kv)).toBeDefined(); // the old set stays
+    expect((await kv.blobStats('mpcorb:')).bytes).toBe(200);
+    expect(await kv.get(MPCORB_PENDING_KEY)).toBeUndefined();
+  });
+
+  it('a commit over a chunk that is gone fails loudly', async () => {
+    const { bytes: packed } = await packMpcorbStream(new Blob([GZ]).stream(), { builtAt: T0 });
+    class Lossy extends MemoryKv { override async putBlob(): Promise<void> { /* silently not stored */ } }
+    const kv = new Lossy();
+    await expect(storePacked(kv, packed, T0)).rejects.toThrow(/gone before the commit/);
     expect(await kv.get(MPCORB_META_KEY)).toBeUndefined();
-    for (let k = 0; k < 7; k++) expect(await kv.blobInfo(mpcorbChunkKey(gen, k))).toBeDefined(); // its own rows stay
-    for (let k = 0; k < 4; k++) expect(await kv.blobInfo(mpcorbChunkKey(5, k))).toBeUndefined();
+    expect(await kv.get(MPCORB_PENDING_KEY)).toBeUndefined();
+  });
+
+  it('a small write while a download holds the lock leaves every minor-planet row alone, pending rows included', async () => {
+    const held = async () => undefined; // the lock is taken (by a download in this tab or another)
+    const { kv, changed } = rigCap(1000, held);
+    await seedMinorPlanets(kv, 5, 2, 100);
+    await kv.put(MPCORB_PENDING_KEY, { gen: 9 }, 1e9, 9);
+    for (let k = 0; k < 7; k++) await kv.putBlob(mpcorbChunkKey(9, k), bytes(100), 1e9, 9); // 900 in all
+    await expect(kv.putBlob('credential:x', bytes(300), 1e9, T0)).rejects.toThrow();
+    expect(await storedMinorPlanets(kv)).toBeDefined();
     expect(await kv.get(MPCORB_PENDING_KEY)).toBeDefined();
+    expect((await kv.blobStats('mpcorb:')).bytes).toBe(900);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('limiter and failure-gate rows never evict a complete catalogue; the meta commit may replace the old set', async () => {
+    const { kv } = rigCap(300);
+    await seedMinorPlanets(kv, 5, 2, 100);
+    await expect(kv.putBlob('limit:src', bytes(150), 1e9, T0)).rejects.toThrow();
+    expect(await storedMinorPlanets(kv)).toBeDefined();
+    // the commit: every new chunk is stored, only the old meta and its chunks make room
+    const { kv: kv2 } = rigCap(300);
+    await seedMinorPlanets(kv2, 5, 1, 100);
+    await kv2.put(MPCORB_PENDING_KEY, { gen: 9 }, 1e9, 9);
+    await kv2.putBlob(mpcorbChunkKey(9, 0), bytes(100), 1e9, 9);
+    expect(await kv2.blobInfo(mpcorbChunkKey(5, 0))).toBeDefined();
   });
 
   it('says nothing was freed when there is nothing to free, and shares one run between failures at once', async () => {
