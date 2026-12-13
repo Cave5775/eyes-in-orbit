@@ -129,6 +129,7 @@ function startReal(): void {
   link!.onDead((reason) => {
     // the engine is gone: nothing more arrives. The scene keeps what it has, and the header says so.
     console.warn('[eio] the data worker stopped:', reason);
+    link?.close(); // a worker that is wedged but alive would keep the lead (the polling lock) from the other tabs: end it
     store().setConn('offline');
   });
 }

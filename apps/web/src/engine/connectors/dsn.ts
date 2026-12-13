@@ -1,7 +1,7 @@
 import { XMLParser } from 'fast-xml-parser';
 import { observatoryAttrs, type DsnLink, type DsnSnapshot } from '@eio/core';
 import type { Connector } from '../scheduler';
-import type { NewEntity } from '../hub';
+import type { Hub, NewEntity } from '../hub';
 import { LimitedError } from '../net/limiter';
 import { DSN_STATIONS, DSN_STATION_OBSERVATORY, activeTargets, dsnCodes, probeEntity, probeId, surfaceRoverEntities } from './dsn-targets';
 
@@ -149,17 +149,21 @@ export const dsn: Connector = {
     if (!snapshot) throw new Error(errors.join(' | '));
     ctx.hub.setDsn(snapshot);
     ctx.health.note = `${snapshot.links.length} dishes via ${workingUrl}`;
-
-    const now = Date.now();
-    // the surface rovers (MSL, M20) are entities of the surface-site table; they only get the link attrs here
-    for (const code of dsnCodes()) {
-      const prev = ctx.hub.graph.get(probeId(code));
-      const attrs = probeAttrs(code, snapshot.links);
-      const wasTracked = prev?.attrs?.dish != null, tracked = attrs.dish != null;
-      const recent = now - (lastAttrUpdate.get(code) ?? 0) < ATTR_REFRESH_MS;
-      if (!prev || (!tracked && !wasTracked) || (recent && tracked === wasTracked)) continue;
-      lastAttrUpdate.set(code, now);
-      ctx.hub.upsert({ ...prev, attrs: { ...prev.attrs, ...attrs } });
-    }
+    applyDsnLinks(ctx.hub, snapshot);
   },
 };
+
+/** The link attributes of the probe entities from a snapshot (also what a follower tab does with the snapshot the leader sends). */
+export function applyDsnLinks(hub: Hub, snapshot: DsnSnapshot): void {
+  const now = Date.now();
+  // the surface rovers (MSL, M20) are entities of the surface-site table; they only get the link attrs here
+  for (const code of dsnCodes()) {
+    const prev = hub.graph.get(probeId(code));
+    const attrs = probeAttrs(code, snapshot.links);
+    const wasTracked = prev?.attrs?.dish != null, tracked = attrs.dish != null;
+    const recent = now - (lastAttrUpdate.get(code) ?? 0) < ATTR_REFRESH_MS;
+    if (!prev || (!tracked && !wasTracked) || (recent && tracked === wasTracked)) continue;
+    lastAttrUpdate.set(code, now);
+    hub.upsert({ ...prev, attrs: { ...prev.attrs, ...attrs } });
+  }
+}

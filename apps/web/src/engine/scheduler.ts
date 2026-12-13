@@ -84,14 +84,23 @@ export class Scheduler {
   private slots = new Map<string, Slot>();
   private healthTimer?: TimerHandle;
   private clock: Clock;
+  /** false in a follower tab: connectors that read the network do not run, they are re-read from the cache (`rehydrate`) */
+  private leading: boolean;
 
   constructor(
-    private deps: { hub: Hub; config: Config; store: KvStore; http: Http; clock?: Clock; hydrate?: Hydration },
+    private deps: {
+      hub: Hub; config: Config; store: KvStore; http: Http; clock?: Clock; hydrate?: Hydration;
+      /** start as a follower (default: a leader that polls) */
+      follower?: boolean;
+      /** a connector's run finished without error (the leader tells the follower tabs) */
+      onRan?: (id: string) => void;
+    },
     connectors: Connector[],
     private jitterMs = 1000,
     private hydrateTimeoutMs = HYDRATE_TIMEOUT_MS,
   ) {
     this.clock = deps.clock ?? systemClock;
+    this.leading = !deps.follower;
     for (const connector of connectors) {
       const health = deps.hub.healthOf(connector.id);
       if (deps.config.offline && connector.network !== false) health.offline = true;
@@ -189,6 +198,29 @@ export class Scheduler {
     gate.open = false;
   }
 
+  /**
+   * This tab became the leader (the previous one went away): the network connectors start their timers, each after its own start
+   * delay and a jitter. A connector whose cached row is still fresh sends nothing; the limiter's persisted spacing and caps hold for the rest.
+   */
+  promote(): void {
+    if (this.leading) return;
+    this.leading = true;
+    for (const slot of this.slots.values()) {
+      const { connector, ctx } = slot;
+      if (slot.stopped || !connector.run || connector.network === false || ctx.health.status === 'stub') continue;
+      this.schedule(slot, (connector.startDelayMs ?? 0) + this.clock.random() * 1000);
+    }
+  }
+
+  /** Follower: the leader ran these connectors; read what they left in the cache (no request, no store write). */
+  async rehydrate(ids: string[]): Promise<void> {
+    if (this.leading || !this.deps.hydrate) return;
+    const slots = ids.map((id) => this.slots.get(id)).filter((s): s is Slot => !!s && !s.stopped && !!s.connector.run);
+    // credentials were set since this tab started: the connector is no longer a stub
+    for (const s of slots) if (s.ctx.health.status === 'stub' && !s.connector.stub?.(this.deps.config)) await this.refresh(s.connector.id);
+    await this.hydrate(slots.filter((s) => s.ctx.health.status !== 'stub'));
+  }
+
   stop(): void {
     this.clock.clearInterval(this.healthTimer);
     for (const s of this.slots.values()) {
@@ -243,6 +275,7 @@ export class Scheduler {
   }
 
   private schedule(slot: Slot, delayMs: number): void {
+    if (!this.leading && slot.connector.network !== false) return; // a follower does not poll
     this.clock.clearTimeout(slot.timer);
     slot.ctx.health.nextRunAt = this.clock.now() + delayMs;
     slot.timer = this.clock.setTimeout(() => void this.runOnce(slot), delayMs);
@@ -272,6 +305,7 @@ export class Scheduler {
       Object.assign(ctx.health, { status: 'ok', lastOkAt: this.clock.now(), failures: 0 });
       if (!slot.stale) ctx.health.lastError = undefined;
       if (/^waiting for the request spacing/.test(ctx.health.note ?? '')) ctx.health.note = undefined;
+      this.deps.onRan?.(connector.id);
     } catch (err) {
       if (err instanceof LimitedError) this.limited(slot, err);
       else this.fail(slot, err);

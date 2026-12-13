@@ -27,6 +27,10 @@ Worker to page (`FromWorker`):
 | `{ kind: 'result', id, ok: true, value }` | The answer to an `rpc`. `minorPlanetChunk` hands its bytes over (transferred, not copied). |
 | `{ kind: 'result', id, ok: false, error }` | The failure of an `rpc`, an `RpcError`. |
 
+## Several tabs
+
+Each tab has its own worker and its own `ToWorker`/`FromWorker` port; the messages above are unchanged and the page cannot tell which tab polls. Between the workers of one origin there is a second, internal protocol (`apps/web/src/engine/leader.ts`, version 1, in the lock name `eio:leader:v1` and the channel name `eio:tabs:v1`): `hello`, `beat {role, topics}`, `bye`, `ran {ids}`, `event {dsn | iss.fix | iss.telemetry | iss.arrays}`, `health`, `snapshot {to, events, health}` and `mp {status}`. Only the leader sends `ran`, `event`, `health` and `snapshot`. In a follower tab `health` (event and RPC) carries the leader's `ConnectorHealth` records for the connectors that poll (with a note when the leader is silent) and this tab's own for the others; `storage` is always this tab's. `minorPlanets` events and `minorPlanetsStatus` also show a download another tab runs. Messages of another version or shape are ignored.
+
 ## RPC methods
 
 `RPC_METHODS` is the whole list; the handler rejects any other name (`unknown method <name>`). `mapTile` is an `Api` method that is not an RPC: it only builds a NASA URL in the page. `tile` is one (the close-up image tiles of the Earth and of the Mars rover maps, answered from the blob store or downloaded once; the bytes are handed over). There is deliberately no method that writes or clears telemetry rows: nothing outside the engine may change what the app draws for a launch.
