@@ -9,6 +9,7 @@ import { bodyEntityRecords } from '@eio/core';
 import { watchMinorPlanets } from '../lib/minor-planet-watch';
 import { PAGE_SIZE, loadPaged } from '../lib/paging';
 import { beginStream } from '../lib/stream-start';
+import { requestPersistentStorage } from '../lib/persist-storage';
 import type { WorkerEvent } from '../workers/data.protocol';
 import type { Api } from './types';
 import { DataLink } from './data-link';
@@ -165,6 +166,7 @@ const withTimeout = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
 export async function startData(): Promise<void> {
   const forced = new URLSearchParams(location.search).get('mock') === '1';
   if (!forced) {
+    void requestPersistentStorage(); // from the page: a worker cannot ask. Not awaited, never throws
     try {
       link = new DataLink(new Worker(new URL('../workers/data.worker.ts', import.meta.url), { type: 'module', name: 'eio-data' }) as never);
       const real = createWorkerApi(link);

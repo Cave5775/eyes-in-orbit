@@ -57,8 +57,8 @@ export interface DataServiceOptions {
   appBase?: string;
   /** replaces the connector list (tests) */
   connectors?: (deps: { credentials: Credentials; withLock: WithLock }) => Connector[];
-  /** `navigator.storage` (tests pass a stub) */
-  storage?: Pick<StorageManager, 'persist' | 'estimate'>;
+  /** `navigator.storage` (tests pass a stub). `persist` is deliberately absent: only a window may ask for it (`lib/persist-storage.ts`); a worker only reads `persisted()` */
+  storage?: Pick<StorageManager, 'persisted' | 'estimate'>;
   /** BroadcastChannel factory for credential changes between tabs (default the browser's; tests pass a fake, `null` turns it off) */
   channel?: ((name: string) => ChannelLike) | null;
   /** replaces the request-limit table (tests; default the real one) */
@@ -205,6 +205,11 @@ export function createDataService(opts: DataServiceOptions): DataService {
       const e = await opts.storage?.estimate();
       if (e) storage = { ...storage, usageBytes: e.usage, quotaBytes: e.quota };
     } catch { /* an estimate is a courtesy */ }
+    try {
+      // the page asks for persistence and its grant may arrive after this worker started: read it again each time
+      const persisted = await opts.storage?.persisted?.();
+      if (persisted !== undefined) storage = { ...storage, persisted };
+    } catch { /* ignore */ }
   };
 
   // ---- RPC: one case per Api method
@@ -297,11 +302,6 @@ export function createDataService(opts: DataServiceOptions): DataService {
       closeKv = () => (kv as unknown as { close?: () => void }).close?.();
       storage = { persistent: opened.persistent, ...(opened.error ? { error: opened.error } : {}) };
     }
-    try {
-      // a granted request means the browser will not evict the data under pressure; it is allowed to say no
-      const persisted = await opts.storage?.persist();
-      if (persisted !== undefined) storage = { ...storage, persisted };
-    } catch { /* ignore */ }
     await readEstimate();
     try {
       // the last good CelesTrak and MPCORB downloads are kept at any age (celestrak may stay unreachable for weeks)
