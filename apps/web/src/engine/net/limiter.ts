@@ -130,6 +130,9 @@ export class Limiter {
   readonly sleep: (ms: number) => Promise<void>;
   private limits: Record<string, SourceLimit>;
   private withLock: WithLock;
+  /** states whose write failed, newest per source (see `row`) */
+  private unsaved = new Map<string, { state: LimitState; at: number }>();
+  private failing: string | undefined;
 
   constructor(private store: KvStore, opts: LimiterOptions = {}) {
     this.withLock = opts.withLock ?? inProcessLock();
@@ -142,12 +145,56 @@ export class Limiter {
     return this.limits[source];
   }
 
-  async state(source: string): Promise<LimitState> {
-    return (await this.store.get<LimitState>(limitKey(source)))?.value ?? { nextAllowedAt: 0 };
+  /**
+   * The state as the store holds it, except that a state whose write failed (full or broken storage) is kept here and wins over an
+   * older stored row. Limits therefore never loosen because storage failed: spacing, caps and blocks still hold within this tab.
+   */
+  private async row(source: string): Promise<{ value: LimitState; fetchedAt: number } | undefined> {
+    const stored = await this.store.get<LimitState>(limitKey(source));
+    const kept = this.unsaved.get(source);
+    if (kept && (!stored || stored.fetchedAt <= kept.at)) return { value: kept.state, fetchedAt: kept.at };
+    if (kept) this.unsaved.delete(source); // another tab wrote a newer row
+    return stored;
   }
 
-  private save(source: string, s: LimitState): Promise<void> {
-    return this.store.put(limitKey(source), s, STATE_TTL_MS, this.now());
+  async state(source: string): Promise<LimitState> {
+    return (await this.row(source))?.value ?? { nextAllowedAt: 0 };
+  }
+
+  /** Why the last write failed, while writes are failing (undefined once one succeeded again). */
+  get writeError(): string | undefined {
+    return this.failing;
+  }
+
+  /** Persist the state; when the store refuses (any error, not only a full quota) keep it in memory and go on. Never throws. */
+  private async save(source: string, s: LimitState): Promise<void> {
+    const at = this.now();
+    try {
+      await this.store.put(limitKey(source), s, STATE_TTL_MS, at);
+    } catch (err) {
+      this.unsaved.set(source, { state: { ...s }, at });
+      this.failing = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      return;
+    }
+    this.unsaved.delete(source);
+    if (this.failing !== undefined) {
+      this.failing = undefined;
+      void this.writeBack(source); // writes work again: put the other states that were only kept in memory back
+    }
+  }
+
+  /** One lock at a time (never nested), so two flushes cannot deadlock. */
+  private async writeBack(except: string): Promise<void> {
+    for (const source of [...this.unsaved.keys()]) {
+      if (source === except) continue;
+      await this.locked(source, async () => {
+        const kept = this.unsaved.get(source);
+        if (!kept) return;
+        const stored = await this.store.get<LimitState>(limitKey(source)).catch(() => undefined);
+        if (stored && stored.fetchedAt > kept.at) return void this.unsaved.delete(source);
+        await this.save(source, kept.state);
+      }).catch(() => undefined);
+    }
   }
 
   private locked<T>(source: string, fn: () => Promise<T>): Promise<T> {
@@ -360,7 +407,7 @@ export class Limiter {
   }
 
   private async lift(source: string, minIntervalMs: number): Promise<boolean> {
-    const row = await this.store.get<LimitState>(limitKey(source));
+    const row = await this.row(source);
     if (!row) return false;
     const now = this.now();
     if (minIntervalMs > 0 && row.value.lastCleared !== undefined && now - row.value.lastCleared < minIntervalMs) return false;

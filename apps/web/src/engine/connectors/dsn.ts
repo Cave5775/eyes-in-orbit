@@ -134,11 +134,11 @@ export const dsn: Connector = {
           snapshot = parseDsn(text);
         } catch (err) {
           const n = badParses + 1;
-          await ctx.store.put(PARSE_FAILURES_KEY, n, 86_400_000);
+          await ctx.store.put(PARSE_FAILURES_KEY, n, 86_400_000).catch(() => undefined); // the block below still holds when storage is full
           await ctx.http.limiter.block('dsn', Math.min(30_000 * 2 ** (Math.min(n, 20) - 1), 10 * 60_000), `backoff after ${n} unreadable answer${n === 1 ? '' : 's'}`, 'failure');
           throw err;
         }
-        await ctx.store.delete(PARSE_FAILURES_KEY);
+        await ctx.store.delete(PARSE_FAILURES_KEY).catch(() => undefined);
         workingUrl = url;
         break;
       } catch (err) {

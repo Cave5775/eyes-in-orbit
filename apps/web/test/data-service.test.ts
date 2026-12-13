@@ -93,6 +93,20 @@ describe('data worker protocol', () => {
     await h.service.stop();
   });
 
+  it('keeps polling when every storage write fails, and reports it as the storage error', async () => {
+    class Full extends MemoryKv {
+      override async put(): Promise<void> { throw new DOMException('full', 'QuotaExceededError'); }
+      override async putBlob(): Promise<void> { throw new DOMException('full', 'QuotaExceededError'); }
+    }
+    const h = harness({ kv: new Full() });
+    await h.service.ready;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(h.fetchMock).toHaveBeenCalled(); // the limiter's state could not be written, the request went out anyway
+    expect(await h.rpc('launches')).toHaveLength(1);
+    expect((await h.rpc('health')).storage.error).toMatch(/QuotaExceeded/);
+    await h.service.stop();
+  });
+
   it('rejects unknown methods and offers no way to write or clear telemetry', async () => {
     const h = harness();
     await expect(h.rpc('ingestTelemetry' as RpcMethod, 'x', {})).rejects.toThrow(/unknown method/);

@@ -1,6 +1,6 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { describe, expect, it, vi } from 'vitest';
-import { IdbKv, MemoryKv, openKv, withQuotaRetry, type KvStore } from '../../src/engine/store';
+import { IdbKv, MAX_RELIEF_STEPS, MemoryKv, openKv, withQuotaRetry, type KvStore } from '../../src/engine/store';
 import { isFresh, isQuotaError, lruVictims } from '../../src/engine/store/types';
 
 const DAY = 86_400_000;
@@ -230,7 +230,7 @@ describe('quota handling', () => {
     const write = vi.fn<() => Promise<string>>().mockRejectedValueOnce(quota()).mockResolvedValue('done');
     const hook = vi.fn(async () => true);
     expect(await withQuotaRetry(write, hook, { store: 'blob', key: 'tile:1' })).toBe('done');
-    expect(hook).toHaveBeenCalledWith(expect.anything(), { store: 'blob', key: 'tile:1' });
+    expect(hook).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ store: 'blob', key: 'tile:1', attempt: 1 }));
     expect(write).toHaveBeenCalledTimes(2);
   });
 
@@ -239,7 +239,15 @@ describe('quota handling', () => {
     await expect(withQuotaRetry(async () => { throw quota(); }, undefined, { store: 'kv', key: 'k' })).rejects.toThrow('full');
     const hook = vi.fn(async () => true);
     await expect(withQuotaRetry(async () => { throw quota(); }, hook, { store: 'kv', key: 'k' })).rejects.toThrow('full');
-    expect(hook).toHaveBeenCalledTimes(1);
+    expect(hook).toHaveBeenCalledTimes(MAX_RELIEF_STEPS); // staged: asked again after each failed retry, but not forever
+  });
+
+  it('frees in stages: each failed retry asks the hook again with a higher attempt', async () => {
+    const seen: number[] = [];
+    let n = 0;
+    const write = vi.fn(async () => { if (++n < 3) throw quota(); return 'done'; });
+    expect(await withQuotaRetry(write, async (_e, i) => { seen.push(i.attempt!); return true; }, { store: 'kv', key: 'k' })).toBe('done');
+    expect(seen).toEqual([1, 2]);
   });
 
   it('does not involve the hook for other errors', async () => {

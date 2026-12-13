@@ -131,7 +131,7 @@ export function createSpacetrack(deps: SpaceTrackOptions): Connector {
         } else {
           try {
             omms = await fetchSpaceTrackGp(ctx.http.limiter, user, password, { fetch: deps.fetch, upstreams: deps.upstreams });
-            await ctx.store.put(CACHE_KEY, omms, TTL_MS, now());
+            await ctx.store.put(CACHE_KEY, omms, TTL_MS, now()).catch(() => undefined); // the download is used even when it cannot be kept
             await clearBackoff(ctx.store, 'spacetrack');
           } catch (err) {
             // refused by the limiter (spacing, cap, block): nothing was sent, so no failure is counted; it is retried when allowed

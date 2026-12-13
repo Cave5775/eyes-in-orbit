@@ -58,9 +58,29 @@ export function backoffMs(failures: number, blocked: boolean): number {
 
 export const backoffKey = (source: string): string => `backoff:${source}`;
 
+/**
+ * Gates whose write failed (storage full or broken), kept for this tab: a gate must hold even when it cannot be saved, or a failing
+ * store would let a blocked source be asked again at once. A kept gate wins over an older stored row.
+ */
+const unsaved = new Map<string, { gate: Backoff; at: number }>();
+
+/** Save a gate; when the store refuses, keep it in memory and go on (never throws). */
+export async function putGate(store: KvStore, source: string, gate: Backoff, ttlMs: number, now = Date.now()): Promise<void> {
+  try {
+    await store.put(backoffKey(source), gate, ttlMs, now);
+    unsaved.delete(source);
+  } catch {
+    unsaved.set(source, { gate, at: now });
+  }
+}
+
 /** The stored gate, whether or not it is still in force. */
 export async function readBackoff(store: KvStore, source: string): Promise<Backoff | undefined> {
-  return (await store.get<Backoff>(backoffKey(source)))?.value;
+  const row = await store.get<Backoff>(backoffKey(source));
+  const kept = unsaved.get(source);
+  if (kept && (!row || row.fetchedAt <= kept.at)) return kept.gate;
+  if (kept) unsaved.delete(source);
+  return row?.value;
 }
 
 /** True while the gate is closed. */
@@ -82,7 +102,7 @@ async function countFailure(store: KvStore, source: string, err: unknown, now: n
   // a dead host (connect error) may be an outage that ends within the hour, so it keeps the short schedule; only 403/429 wait hours
   const wait = Math.max(backoffMs(failures, isBlockError(message) && !isConnectError(message)), Math.min(retryAfterMs(message, now) ?? 0, MAX_RETRY_AFTER_MS));
   const next: Backoff = { failures, notBefore: now + wait, message };
-  await store.put(backoffKey(source), next, MAX_BACKOFF_MS * 2, now);
+  await putGate(store, source, next, MAX_BACKOFF_MS * 2, now);
   const status = /\bHTTP (\d{3})\b/.exec(message)?.[1];
   recordBackoff({
     source, host: /https?:\/\/([^/\s:\]]+(?::\d+)?)/.exec(message)?.[1], origin: 'gate', waitMs: wait, until: next.notBefore,
@@ -94,5 +114,6 @@ async function countFailure(store: KvStore, source: string, err: unknown, now: n
 }
 
 export async function clearBackoff(store: KvStore, source: string, withLock: WithLock = defaultLock): Promise<void> {
+  unsaved.delete(source);
   await withLock(`eio:backoff:${source}`, () => store.delete(backoffKey(source)));
 }

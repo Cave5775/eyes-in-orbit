@@ -112,7 +112,7 @@ export class DescribeService {
     const found = !!(d.summary || d.discos);
     // a DISCOS error alone does not shorten the cache of a description that has its summary: the `describe:discos` gate paces its retries
     const failed = d.sources.wikidata === 'error' || d.sources.wikipedia === 'error' || (d.sources.discos === 'error' && !found);
-    await store.put(key, d, failed ? ERROR_TTL_MS : found ? HIT_TTL_MS : MISS_TTL_MS, this.now());
+    await store.put(key, d, failed ? ERROR_TTL_MS : found ? HIT_TTL_MS : MISS_TTL_MS, this.now()).catch(() => undefined); // the answer is returned even when it cannot be kept
     return d;
   }
 

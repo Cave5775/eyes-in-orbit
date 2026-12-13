@@ -30,6 +30,7 @@ import type { WithLock } from '../engine/net/lock';
 import { defaultUpstreams, setAppBase, setUpstreams } from '../engine/net/upstream';
 import { Scheduler, type Connector } from '../engine/scheduler';
 import { EntitySearch } from '../engine/search';
+import { createQuotaRelief } from '../engine/store/quota-relief';
 import { PRUNE_KEEP_PREFIXES, PRUNE_MAX_AGE_MS, openKv, readOnlyKv, type KvStore } from '../engine/store';
 import { TelemetryService } from '../engine/telemetry';
 import { TileService } from '../engine/tiles';
@@ -250,7 +251,9 @@ export function createDataService(opts: DataServiceOptions): DataService {
       case 'iss': return { value: { fix: hub.issFix, telemetry: [...hub.telemetry.values()], arrays: hub.issArrays } };
       case 'health': {
         await readEstimate(); // the estimate moves while the app runs
-        return { value: { serverTime: Date.now(), entityCount: hub.graph.size, connectors: await hub.healthList(), storage } };
+        // writes the limiter could not make (the store refuses them) show as the storage error while they keep failing
+        const failing = limiter?.writeError;
+        return { value: { serverTime: Date.now(), entityCount: hub.graph.size, connectors: await hub.healthList(), storage: failing && !storage.error ? { ...storage, error: failing } : storage } };
       }
       case 'ascent': return { value: telemetry.series(String(a[0])) ?? null };
       case 'traverse': return { value: (await readTraverse(kv, String(a[0]))) ?? null };
@@ -297,7 +300,13 @@ export function createDataService(opts: DataServiceOptions): DataService {
   const init = async (): Promise<void> => {
     if (opts.kv) kv = opts.kv;
     else {
-      const opened = await openKv();
+      // a full store frees tiles, textures and the minor-planet set, in that order, instead of failing every write
+      const opened = await openKv({
+        onQuotaExceeded: createQuotaRelief({
+          store: () => kv,
+          onMinorPlanetsChanged: () => { if (!mpRun) void mpStored().then(setMp, () => undefined); },
+        }),
+      });
       kv = opened.kv;
       closeKv = () => (kv as unknown as { close?: () => void }).close?.();
       storage = { persistent: opened.persistent, ...(opened.error ? { error: opened.error } : {}) };

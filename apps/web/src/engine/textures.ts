@@ -22,7 +22,8 @@ const DOWNLOAD_TIMEOUT_MS = 90_000;
 /** a caller may sit out a spacing gap this long: a body list of maps is a queue, not a failure */
 const QUEUE_WAIT_MS = 60_000;
 
-export const textureKey = (bodyId: string): string => `texture:v1:${bodyId}`;
+export const TEXTURE_PREFIX = 'texture:v1:';
+export const textureKey = (bodyId: string): string => `${TEXTURE_PREFIX}${bodyId}`;
 
 export interface TextureSource {
   /** the limiter source (`net/limits.ts`) every attempt counts against */
