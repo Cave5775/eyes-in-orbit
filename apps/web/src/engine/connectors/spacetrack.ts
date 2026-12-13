@@ -3,7 +3,7 @@ import { clearBackoff, isBackedOff, readBackoff, recordFailure } from '../backof
 import { guardedFetch } from '../net/guarded-fetch';
 import { LimitedError, hhmmz, type Limiter } from '../net/limiter';
 import { applyUpstream, resolveUpstream, type UpstreamTable } from '../net/upstream';
-import type { Connector } from '../scheduler';
+import { NeedsCredentialsError, type Connector } from '../scheduler';
 import { isFresh } from '../store';
 import { parseOmmJson, satelliteEntity } from './celestrak';
 import type { CredentialSource } from './types';
@@ -95,8 +95,8 @@ export interface SpaceTrackOptions {
  * account (credential keys `spacetrackUser`, `spacetrackPassword`). Entities share the `sat-<NORAD>` ids with the `celestrak`
  * connector, so whichever ran last supplies the element set; both sources are the same 18th SDS catalog.
  *
- * A connector's `stub` check is synchronous and the credentials are read from async storage, so a missing credential shows as an
- * error run with `NEEDS_CREDENTIALS` (the scheduler's `refresh('spacetrack')` retries at once when credentials are saved).
+ * A connector's `stub` check is synchronous and the credentials are read from async storage, so a run without them throws
+ * `NeedsCredentialsError` and the scheduler shows the feed as a stub that needs credentials (its `refresh('spacetrack')` retries at once when credentials are saved).
  */
 export function createSpacetrack(deps: SpaceTrackOptions): Connector {
   const now = deps.now ?? Date.now;
@@ -113,7 +113,7 @@ export function createSpacetrack(deps: SpaceTrackOptions): Connector {
           ctx.hub.upsert(...row.value.map((o) => satelliteEntity(o, 'starlink')));
           ctx.health.fromCache = true;
         }
-        throw new Error(NEEDS_CREDENTIALS);
+        throw new NeedsCredentialsError(NEEDS_CREDENTIALS);
       }
       if (!row && (ctx.http.offline || ctx.http.cacheOnly)) throw new Error('offline and nothing cached');
       let omms: Omm[];

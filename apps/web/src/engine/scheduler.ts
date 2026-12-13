@@ -7,6 +7,14 @@ import { FEED_SOURCE } from './net/limits';
 import type { Hub } from './hub';
 import type { KvStore } from './store';
 
+/**
+ * Thrown by `run` when the connector needs credentials that are not set. The feed then reads as a stub (grey, "needs credentials"),
+ * not as a failing one: nothing is wrong with an optional feed the user has no account for. The message should start with "Needs".
+ */
+export class NeedsCredentialsError extends Error {
+  override name = 'NeedsCredentialsError';
+}
+
 export interface ConnectorContext {
   hub: Hub;
   config: Config;
@@ -18,6 +26,8 @@ export interface ConnectorContext {
   /** aborted when this tab stops polling (it lost the lead, or the engine stops) while the run is going: stop at the next request, close what is open */
   signal?: AbortSignal;
   log(msg: string): void;
+  /** a run that stays open (a socket) calls this when data arrives: the feed reads ok now, not only when the run ends */
+  delivering?(): void;
   /** report a partial failure: the run still counts as ok but is retried sooner than the normal interval */
   softFail(msg: string, retryInMs?: number): void;
   /** `http.cachedFetch` that also records cache usage in the health record */
@@ -120,6 +130,12 @@ export class Scheduler {
         ctx: {
           hub: deps.hub, config: deps.config, store: failureWatch(deps.store, () => { slot.storageFailed = true; }), http: deps.http, clock: this.clock, health,
           log: (msg) => console.log(`[${connector.id}] ${msg}`),
+          delivering: () => {
+            const changed = health.status !== 'ok' || health.lastError !== undefined;
+            slot.failures = 0;
+            Object.assign(health, { status: 'ok', lastOkAt: this.clock.now(), lastError: undefined, failures: 0 });
+            if (changed) void this.emitHealth();
+          },
           softFail: (msg, retryInMs) => {
             slot.stale = true;
             slot.retryInMs = Math.min(slot.retryInMs ?? Infinity, retryInMs ?? STALE_RETRY_MS);
@@ -224,7 +240,7 @@ export class Scheduler {
     if (!this.began) return; // `start()` arms the timers when its pass ends
     for (const slot of this.slots.values()) {
       const { connector, ctx } = slot;
-      if (slot.stopped || !connector.run || connector.network === false || ctx.health.status === 'stub') continue;
+      if (slot.stopped || !connector.run || connector.network === false || connector.stub?.(this.deps.config)) continue;
       this.schedule(slot, (connector.startDelayMs ?? 0) + this.clock.random() * 1000);
     }
   }
@@ -346,6 +362,7 @@ export class Scheduler {
       return;
     }
     slot.running = true;
+    Object.assign(ctx.health, { running: true, nextRunAt: undefined });
     const before = `${ctx.health.status}|${ctx.health.lastError}`;
     const epoch = this.epoch;
     slot.stale = false;
@@ -368,9 +385,14 @@ export class Scheduler {
       // the tab stopped polling during the run: whatever stopped it is not the connector's failure
       if (ctx.signal?.aborted) { /* nothing to record */ }
       else if (err instanceof LimitedError) this.limited(slot, err);
+      else if (err instanceof NeedsCredentialsError) {
+        slot.failures = 0;
+        Object.assign(ctx.health, { status: 'stub', note: err.message, lastError: undefined, failures: 0 });
+      }
       else this.fail(slot, err);
     }
     slot.running = false;
+    ctx.health.running = undefined;
     // demoted while the run was in flight: no next timer, nothing announced (unless this tab has been promoted again since)
     if (epoch !== this.epoch && !this.leading) return;
     const offlineDone = config.offline && connector.network !== false;
@@ -379,6 +401,7 @@ export class Scheduler {
       ctx.health.nextRunAt = undefined;
     } else if (!slot.stopped && connector.intervalMs !== undefined) {
       this.schedule(slot, this.nextDelay(slot));
+      if (ctx.health.status === 'stub') ctx.health.nextRunAt = undefined; // it only looks for credentials again; saving them runs it at once
     } else ctx.health.nextRunAt = undefined;
     // The next run is scheduled before health goes out: a storage failure while reading the limits must not stop this connector,
     // and a kick() or refresh() during the announcement must not be pushed back to the normal delay.

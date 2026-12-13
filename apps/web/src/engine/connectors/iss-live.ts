@@ -172,7 +172,10 @@ export const issLive: Connector = {
         );
       };
       const flush = ctx.clock.setInterval(() => {
-        if (pending.size) ctx.hub.setTelemetry([...pending.values()]);
+        if (pending.size) {
+          ctx.hub.setTelemetry([...pending.values()]);
+          ctx.delivering?.();
+        }
         pending.clear();
         if (arraysDirty) {
           arraysDirty = false;

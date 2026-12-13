@@ -1,4 +1,4 @@
-import type { CompositeSegment, DsnSnapshot, EntityRecord, Launch, ProviderSpec } from '@eio/core';
+import type { CompositeSegment, DsnLink, DsnSnapshot, EntityRecord, Launch, ProviderSpec } from '@eio/core';
 import { launchOf } from './entity';
 
 /** What "FIT" frames for a selection: related entity ids plus bare surface points (pads that are not entities). */
@@ -36,6 +36,13 @@ const isStation = (r: EntityRecord) => r.kind === 'ground_station';
 function complexMatches(station: EntityRecord, complex: string): boolean {
   const c = complex.toLowerCase();
   return station.id.toLowerCase().includes(c) || station.name.toLowerCase().includes(c) || String(station.aliases.dsn ?? '').toLowerCase() === c;
+}
+
+/** The links a ground station's dishes have in the snapshot, the ones carrying a signal first; undefined for anything but a DSN station. */
+export function stationLinks(station: EntityRecord, dsn: DsnSnapshot | null): DsnLink[] | undefined {
+  if (!isStation(station) || !station.aliases.dsn) return undefined;
+  const on = (l: DsnLink) => (l.downlink?.active || l.uplink?.active ? 0 : 1);
+  return (dsn?.links ?? []).filter((l) => complexMatches(station, l.complex)).sort((a, b) => on(a) - on(b));
 }
 
 /**

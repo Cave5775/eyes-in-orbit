@@ -6,6 +6,7 @@ import {
   fmtAgo, fmtAttr, fmtBitrate, fmtDeg, fmtDist, fmtElementAge, fmtKm, fmtLat, fmtLightTime, fmtLon, fmtPercent, fmtPeriod, fmtShortUtc,
   fmtSpeedKmS, fmtSpeedKmh, fmtTelemetryValue, humanize,
 } from '../../lib/format';
+import { stationLinks } from '../../lib/related';
 import { computeTelemetry } from '../../lib/telemetry';
 import { ensureInGraph, graph } from '../../state/runtime';
 import { useFrameInfo, useStore } from '../../state/store';
@@ -39,7 +40,8 @@ export function TelemetryTab({ rec }: { rec: EntityRecord }) {
     return !!graph.stateIn(id, now, 'EARTH:inertial');
   });
   const shownName = shown && shown.id !== rec.id ? useStore.getState().entities.get(shown.id)?.name : undefined;
-  const code = rec.aliases.dsn;
+  const dishes = stationLinks(rec, dsn); // a DSN complex: its alias names the complex, not a spacecraft
+  const code = dishes ? undefined : rec.aliases.dsn;
   const link = code ? dsn?.links.find((l) => l.spacecraft.includes(code)) : undefined;
   const showIss = isIss(rec);
   const facts = isBodyEntity(rec) ? bodyFacts(rec) : [];
@@ -111,6 +113,24 @@ export function TelemetryTab({ rec }: { rec: EntityRecord }) {
                 ))}
               </tbody>
             </table>
+          )}
+        </>
+      )}
+
+      {dishes && (
+        <>
+          <div className="section-title">Deep Space Network links</div>
+          {dishes.length > 0 ? (
+            <dl className="kv">
+              {dishes.map((l) => (
+                <Field
+                  key={l.dish} label={l.dish} mono
+                  value={[l.spacecraft.join(', '), l.rangeKm !== undefined ? fmtDist(l.rangeKm) : undefined, l.downlink?.active || l.uplink?.active ? undefined : 'no signal'].filter(Boolean).join(' · ')}
+                />
+              ))}
+            </dl>
+          ) : (
+            <div className="empty">{dsn ? 'No dish here is tracking a spacecraft in the latest snapshot.' : 'Waiting for the DSN snapshot...'}</div>
           )}
         </>
       )}

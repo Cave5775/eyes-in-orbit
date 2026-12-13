@@ -95,6 +95,8 @@ describe('classifyFeed', () => {
     ['stub not implemented', { status: 'stub', note: 'Not implemented. Would read ...', lastOkAt: undefined }, 'off', 'stub'],
     ['stub needing credentials', { status: 'stub', note: 'Needs SPACETRACK_USER and SPACETRACK_PASSWORD', lastOkAt: undefined }, 'off', 'no-credentials'],
     ['not run yet / waiting for subscribers', { status: 'idle', note: 'waiting for subscribers to "iss"', lastOkAt: undefined }, 'off', 'idle'],
+    ['first run still going', { status: 'idle', running: true, lastOkAt: undefined }, 'off', 'running'],
+    ['a later run going on does not change the level', { running: true }, 'ok', 'ok'],
     // orange: ok but degraded
     ['celestrak waiting on a backoff gate, using cache', { lastError: 'stations: waiting until 14:30Z (HTTP 403), using cache', note: 'partial: stations: waiting until 14:30Z (HTTP 403), using cache' }, 'orange', 'backoff'],
     ['celestrak partial, one group failed', { lastError: 'gps-ops: HTTP 403', note: 'partial: gps-ops: HTTP 403' }, 'orange', 'partial'],

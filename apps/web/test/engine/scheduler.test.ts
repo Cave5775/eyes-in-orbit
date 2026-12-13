@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { engineConfig } from '../../src/engine/config';
-import { Scheduler, type Connector } from '../../src/engine/scheduler';
+import { NeedsCredentialsError, Scheduler, type Connector } from '../../src/engine/scheduler';
 import { Http } from '../../src/engine/http';
 import { Hub } from '../../src/engine/hub';
 import { Limiter, LimitedError } from '../../src/engine/net/limiter';
@@ -95,6 +95,65 @@ describe('scheduler', () => {
     expect(hub.healthOf('cached')).toMatchObject({ status: 'ok', fromCache: true, lastError: 'down' });
     const next = hub.healthOf('cached').nextRunAt! - Date.now();
     expect(next).toBeLessThanOrEqual(5 * 60_000);
+    scheduler.stop();
+  });
+
+  it('a run without credentials reads as a stub however often it runs, and recovers once they are there', async () => {
+    let ready = false, n = 0;
+    const { hub, scheduler } = setup([{
+      id: 'opt', intervalMs: 1000,
+      run: async () => { n++; if (!ready) throw new NeedsCredentialsError('Needs a login'); },
+    }]);
+    const feed = async () => (await hub.healthList()).find((h) => h.id === 'opt')!.feed;
+    await scheduler.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(n).toBeGreaterThan(5); // no backoff either
+    expect(hub.healthOf('opt')).toMatchObject({ status: 'stub', failures: 0, lastError: undefined, nextRunAt: undefined });
+    expect(await feed()).toMatchObject({ level: 'off', reason: 'no-credentials' });
+    ready = true;
+    await scheduler.refresh('opt');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await feed()).toMatchObject({ level: 'ok' });
+    scheduler.stop();
+  });
+
+  it('a follower whose feed lacked credentials keeps looking for them after it takes over', async () => {
+    let n = 0;
+    const { scheduler } = setup([{ id: 'opt', intervalMs: 1000, run: async () => { n++; throw new NeedsCredentialsError('Needs a login'); } }]);
+    await scheduler.start();
+    await vi.advanceTimersByTimeAsync(1);
+    scheduler.demote();
+    const before = n;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(n).toBe(before);
+    scheduler.promote();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(n).toBeGreaterThan(before);
+    scheduler.stop();
+  });
+
+  it('a run that stays open reads as loading, then ok as soon as it delivers', async () => {
+    let deliver!: () => void, finish!: (e?: Error) => void;
+    const { hub, scheduler } = setup([{
+      id: 'stream', intervalMs: 1000,
+      run: (ctx) => new Promise<void>((res, rej) => { deliver = ctx.delivering!; finish = (e) => (e ? rej(e) : res()); }),
+    }]);
+    const feed = async () => (await hub.healthList()).find((h) => h.id === 'stream')!.feed;
+    await scheduler.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await feed()).toMatchObject({ level: 'off', reason: 'running' });
+    expect(hub.healthOf('stream').nextRunAt).toBeUndefined();
+    const heard = vi.fn();
+    hub.on('health', heard);
+    deliver();
+    deliver();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(heard).toHaveBeenCalledTimes(1); // announced on the change only
+    expect(await feed()).toMatchObject({ level: 'ok' });
+    finish(new Error('boom'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hub.healthOf('stream').running).toBeUndefined();
+    expect(await feed()).toMatchObject({ level: 'orange', hasData: true });
     scheduler.stop();
   });
 

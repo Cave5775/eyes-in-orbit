@@ -134,6 +134,8 @@ export interface ConnectorHealth {
   note?: string;
   /** true when the last response was served from the local cache */
   fromCache?: boolean;
+  /** a run is going on right now (a long one, or a stream that stays open) */
+  running?: boolean;
   /** consecutive failed runs (0 after a successful one) */
   failures?: number;
   /** OFFLINE=1 and this connector would need the network */
