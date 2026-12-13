@@ -1,5 +1,5 @@
 import { Limiter, type AcquireResult, type LimitMode } from './limiter';
-import { applyUpstream, resolveUpstream, type UpstreamTable } from './upstream';
+import { applyUpstream, resolveUpstream, type Upstream, type UpstreamTable } from './upstream';
 
 /**
  * The single choke point for outgoing network traffic of the engine: `guardedFetch` for HTTP and `guardedWebSocket` for the ISS
@@ -41,9 +41,13 @@ const defaultOnline = (): boolean => typeof navigator === 'undefined' || navigat
 export async function guardedFetch(
   limiter: Limiter, source: string, url: string, init: RequestInit | undefined, opts: GuardOptions,
 ): Promise<GuardedResult> {
-  const upstream = resolveUpstream(source, opts.upstreams);
+  let upstream: Upstream = resolveUpstream(source, opts.upstreams);
+  // a user's own token is for its service only: the relay must not see it or share an answer made with it
+  if (upstream.kind === 'relay' && upstream.authDirect && new Headers(init?.headers).has('authorization')) upstream = { kind: 'direct' };
   const doFetch = opts.fetch ?? fetch;
   const target = applyUpstream(upstream, url, opts.appBase);
+  // the engine keeps its own store: a relay answer (with its Age) must not also sit in the browser's HTTP cache
+  if (upstream.kind === 'relay') init = { ...init, cache: 'no-store' };
   if (upstream.kind === 'static') {
     // a static file is the app's own, not the source: nothing to limit. A host that answers an unknown path with its SPA
     // page (HTTP 200, text/html) has no such file: report that as a miss, not as data.

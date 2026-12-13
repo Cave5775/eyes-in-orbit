@@ -35,11 +35,14 @@ export interface SourceLimit {
 const MIN = 60_000, HOUR = 3_600_000;
 
 export const LIMITS: Record<string, SourceLimit> = {
-  // https://celestrak.org/usage-policy.php : one download per group per 3 h (cache TTL), stop after repeated non-200 answers
+  // https://celestrak.org/usage-policy.php : one download per group per 3 h (cache TTL), stop after repeated non-200 answers.
+  // By default the call goes to the relay, whose hourly cache answers most of them (the relay itself downloads a group at most every 2 h).
+  // A 403 is CelesTrak's own refusal of a repeat download (the relay passes it on only when it has no stale copy): 3 h. A 429 or 503 is
+  // more likely the relay's own "budget used up / backing off" with a Retry-After (which wins when longer), so 429 blocks 30 min, not hours
   celestrak: {
     label: 'CelesTrak', policy: 'https://celestrak.org/usage-policy.php',
     minSpacingMs: 2000, perHour: 15, opaqueIsAnswer: true,
-    blockOn: { 403: 3 * HOUR, 429: 3 * HOUR },
+    blockOn: { 403: 3 * HOUR, 429: 30 * MIN },
     failureStop: { count: 3, windowMs: 2 * HOUR, blockMs: 24 * HOUR },
   },
   // https://www.space-track.org/documentation : < 30 requests/min and < 300/h; we ask far less
@@ -56,7 +59,8 @@ export const LIMITS: Record<string, SourceLimit> = {
     label: 'Space-Track logout', policy: 'https://www.space-track.org/documentation',
     minSpacingMs: 1000, perHour: 8,
   },
-  // https://thespacedevs.com/llapi : 15 requests/h on the free tier
+  // https://thespacedevs.com/llapi : 15 requests/h on the free tier, per IP: through the relay all visitors share one IP, so the relay makes at
+  // most 10 calls an hour for everybody (apps/relay) and the browser only asks the relay (cache). A call with the user's own token goes direct
   ll2: {
     label: 'Launch Library 2', policy: 'https://thespacedevs.com/llapi',
     minSpacingMs: 1000, perHour: 7,
@@ -75,8 +79,8 @@ export const LIMITS: Record<string, SourceLimit> = {
   horizons: {
     label: 'JPL Horizons', policy: 'unpublished (HTTP 503 = overloaded)',
     minSpacingMs: 1500, perHour: 120,
-    // the relay passes Horizons' 429/503 through and answers 502/504 itself when Horizons is unreachable or slow; a longer Retry-After
-    // (exposed by the relay) wins over these floors
+    // the relay passes Horizons' 429/503 through (and answers 429/503 itself, with a Retry-After, when its hourly budget for Horizons is used up
+    // or it is backing off) and answers 502/504 when Horizons is unreachable or slow; a longer Retry-After (exposed by the relay) wins over these floors
     blockOn: { 503: 15 * MIN, 429: 15 * MIN, 502: 15 * MIN, 504: 15 * MIN },
   },
   // https://wheretheiss.at/w/developer : about one request per second

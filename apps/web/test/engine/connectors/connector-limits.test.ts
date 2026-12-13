@@ -9,6 +9,7 @@ import { MAX_QUERY_CHARS, normalizeQuery, searchNews, snapi } from '../../../src
 import { Http } from '../../../src/engine/http';
 import { Hub } from '../../../src/engine/hub';
 import { Limiter, LimitedError } from '../../../src/engine/net/limiter';
+import { defaultUpstreams, setUpstreams } from '../../../src/engine/net/upstream';
 import { LIMITS } from '../../../src/engine/net/limits';
 import { Scheduler, type Connector } from '../../../src/engine/scheduler';
 import { MemoryKv, type KvStore } from '../../../src/engine/store';
@@ -52,7 +53,9 @@ describe('each connector goes through the limiter under its own source key', () 
     await scheduler.start();
     await vi.advanceTimersByTimeAsync(10_000);
     scheduler.stop();
-    expect(calls.map((u) => u.split('?')[0])).toEqual([
+    // without a token the call goes through the relay (its hourly cache); the engine's own limit still counts it
+    expect(calls.every((u) => u.startsWith('/relay?url='))).toBe(true);
+    expect(calls.map((u) => decodeURIComponent(u.slice('/relay?url='.length)).split('?')[0])).toEqual([
       'https://ll.thespacedevs.com/2.3.0/launches/upcoming/', 'https://ll.thespacedevs.com/2.3.0/launches/previous/',
     ]);
     expect(await limiter.status('ll2')).toMatchObject({ used: 2, cap: 7 });
@@ -114,12 +117,17 @@ describe('each connector goes through the limiter under its own source key', () 
     expect(inits.every((i) => !(i?.headers as Record<string, string>).authorization)).toBe(true);
   });
 
-  it('launchlibrary: the base URL is a config field', async () => {
-    const { calls, scheduler } = setup([launchlibrary], () => new Response(fx('ll2-2.3.0-launch.json')), { ll2Base: 'https://example.test/ll' });
-    await scheduler.start();
-    await vi.advanceTimersByTimeAsync(10_000);
-    scheduler.stop();
-    expect(calls[0].startsWith('https://example.test/ll/launches/upcoming/')).toBe(true);
+  it('launchlibrary: the base URL is a config field, and another base is called directly (the relay allow-lists the public one only)', async () => {
+    const prev = setUpstreams(defaultUpstreams({ ll2Base: 'https://example.test/ll' }));
+    try {
+      const { calls, scheduler } = setup([launchlibrary], () => new Response(fx('ll2-2.3.0-launch.json')), { ll2Base: 'https://example.test/ll' });
+      await scheduler.start();
+      await vi.advanceTimersByTimeAsync(10_000);
+      scheduler.stop();
+      expect(calls[0].startsWith('https://example.test/ll/launches/upcoming/')).toBe(true);
+    } finally {
+      setUpstreams(prev);
+    }
   });
 
   it('snapi: the poll counts on `snapi`', async () => {

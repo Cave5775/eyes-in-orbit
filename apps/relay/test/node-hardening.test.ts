@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createNodeServer } from '../src/node';
+import { allowPostForTests } from './post-entry';
 import { resolveStatic } from '../src/static';
 
 let base: string;
@@ -22,6 +23,7 @@ beforeAll(async () => {
   writeFileSync(join(base, 'outside.txt'), 'outside');
   server = createNodeServer({
     webDist: root,
+    cache: false, // these tests are about the host and the adapter, not the cache
     fetch: async () => {
       upstreamCalls++;
       return new Response('{}', { headers: { 'content-type': 'application/json' } });
@@ -46,6 +48,8 @@ function raw(request: string): Promise<string> {
     s.on('error', reject);
   });
 }
+
+allowPostForTests();
 
 describe('node host robustness', () => {
   it('survives malformed Host headers and keeps serving', async () => {

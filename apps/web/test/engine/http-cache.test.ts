@@ -213,3 +213,50 @@ describe('Http.cachedFetch when the cache cannot be written', () => {
     warn.mockRestore();
   });
 });
+
+describe('Http.cachedFetch with an answer from the relay cache (Age header)', () => {
+  const T = Date.parse('2026-11-01T10:00:00Z');
+  const aged = (age: string, cc?: string) => new Response('"v"', { status: 200, headers: { age, ...(cc ? { 'cache-control': cc } : {}) } });
+  const make = () => {
+    const store = new MemoryKv();
+    const fetchMock = vi.fn<typeof fetch>();
+    const http = new Http(store, { fetch: fetchMock, limiter: new Limiter(store, { limits: {} }), clock: { now: () => T } });
+    return { store, fetchMock, http };
+  };
+
+  it('stores the time of the data (now minus Age) so "fetched at" is honest, and keeps the row until the relay copy can have changed', async () => {
+    const { http, fetchMock, store } = make();
+    fetchMock.mockResolvedValue(aged('3000', 'public, max-age=600')); // 50 min old, current for 10 more minutes
+    const res = await http.cachedFetch('k', 'https://x.test/a', 14 * 60_000, (t) => JSON.parse(t));
+    expect(res.fetchedAt).toBe(T - 3_000_000);
+    const row = (await store.get('k'))!;
+    expect(row.fetchedAt).toBe(T - 3_000_000);
+    expect(row.fetchedAt + row.ttlMs).toBe(T + 600_000); // not expired on arrival: no request at every poll
+    expect(isFresh(row, T)).toBe(true);
+    expect(isFresh(row, T + 601_000)).toBe(false);
+  });
+
+  it('never shortens the TTL, and ignores no, zero, negative and absurd Age values (clamped to 25 h)', async () => {
+    const { http, fetchMock, store } = make();
+    fetchMock.mockResolvedValueOnce(aged('10', 'public, max-age=3590'));
+    await http.cachedFetch('a', 'https://x.test/a', 3_600_000, (t) => JSON.parse(t));
+    expect((await store.get('a'))!.ttlMs).toBe(3_600_000);
+    for (const [i, age] of ['0', '-5', 'abc', ''].entries()) {
+      fetchMock.mockResolvedValueOnce(aged(age));
+      const r = await http.cachedFetch(`b${i}`, 'https://x.test/a', 1000, (t) => JSON.parse(t));
+      expect(r.fetchedAt, age).toBe(T);
+    }
+    fetchMock.mockResolvedValueOnce(aged('99999999'));
+    const r = await http.cachedFetch('c', 'https://x.test/a', 1000, (t) => JSON.parse(t));
+    expect(r.fetchedAt).toBe(T - 25 * 3_600_000);
+    expect((await store.get('c'))!.fetchedAt + (await store.get('c'))!.ttlMs).toBeGreaterThan(T); // still not a request loop
+  });
+
+  it('a response without Age is stored as before', async () => {
+    const { http, fetchMock, store } = make();
+    fetchMock.mockResolvedValue(new Response('"v"'));
+    const r = await http.cachedFetch('k', 'https://x.test/a', 5000, (t) => JSON.parse(t));
+    expect(r.fetchedAt).toBe(T);
+    expect((await store.get('k'))!.ttlMs).toBe(5000);
+  });
+});

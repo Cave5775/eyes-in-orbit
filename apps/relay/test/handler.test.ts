@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createRelay, matchAllowed, type FetchLike } from '../src/handler';
+import { createRelay as createCachingRelay, matchAllowed, type FetchLike, type RelayOptions } from '../src/handler';
+
+// these tests are about the pass-through plumbing (headers, limits, redirects, CORS): the cache is off there; cache.test.ts covers the cache
+import { allowPostForTests } from './post-entry';
+
+allowPostForTests();
+const createRelay = (o: RelayOptions) => createCachingRelay({ cache: false, ...o });
 
 interface Call {
   url: string;
@@ -29,9 +35,9 @@ const ok = (body = '{}', init: ResponseInit = {}) => new Response(body, { status
 describe('relay allow-list', () => {
   it('allows the listed upstreams and methods', () => {
     expect(matchAllowed(HORIZONS, 'GET')).not.toBeNull();
-    expect(matchAllowed(HORIZONS, 'POST')).not.toBeNull();
+    expect(matchAllowed(HORIZONS, 'POST')).toBeNull(); // the cached sources are read-only (the app never POSTs to them)
     expect(matchAllowed('https://discosweb.esoc.esa.int/api/objects?filter=x', 'GET')).not.toBeNull();
-    expect(matchAllowed('https://mast.stsci.edu/api/v0/invoke', 'POST')).not.toBeNull();
+    expect(matchAllowed('https://mast.stsci.edu/api/v0/invoke', 'GET')).not.toBeNull();
     expect(matchAllowed('https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json', 'GET')).not.toBeNull();
     expect(matchAllowed('https://mars.nasa.gov/mmgis-maps/MSL/Layers/json/MSL_waypoints.json', 'GET')).not.toBeNull();
     expect(matchAllowed('https://mars.nasa.gov/mmgis-maps/M20/Layers/json/M20_waypoints.json', 'GET')).not.toBeNull();
@@ -104,7 +110,7 @@ describe('relay pass-through', () => {
     expect(await res.text()).toBe('hello');
     expect(res.headers.get('content-type')).toBe('text/plain');
     expect(res.headers.get('retry-after')).toBe('120');
-    expect(res.headers.get('cache-control')).toBe('max-age=5');
+    expect(res.headers.get('cache-control')).toBe('no-store'); // never the upstream's own, a shared cache in between must not keep it
     expect(res.headers.get('last-modified')).toContain('2025');
     expect(res.headers.get('x-ratelimit-remaining')).toBe('0');
     expect(res.headers.get('x-rate-limit-limit')).toBe('5');

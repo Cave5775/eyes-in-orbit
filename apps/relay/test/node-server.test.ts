@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createNodeServer } from '../src/node';
+import { allowPostForTests } from './post-entry';
 import { mimeOf, resolveStatic } from '../src/static';
 
 let root: string;
@@ -21,6 +22,8 @@ beforeAll(() => {
   writeFileSync(outside, 'secret');
 });
 afterAll(() => rmSync(join(root, '..'), { recursive: true, force: true }));
+
+allowPostForTests();
 
 describe('static lookup', () => {
   it('serves files with the right MIME type', async () => {
@@ -58,6 +61,7 @@ describe('node server', () => {
   beforeAll(async () => {
     server = createNodeServer({
       webDist: root,
+      cache: false, // these tests are about the host and the adapter, not the cache
       fetch: async (url) => {
         seen.push(url);
         return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
@@ -89,6 +93,7 @@ describe('node server', () => {
     let got = '';
     const s2 = createNodeServer({
       webDist: root,
+      cache: false, // these tests are about the host and the adapter, not the cache
       fetch: async (_u, init) => {
         got = new TextDecoder().decode(init?.body as Uint8Array);
         return new Response('ok');

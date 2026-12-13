@@ -1,4 +1,4 @@
-// Standalone host: serves apps/web/dist and mounts the relay at /relay. Nothing is stored; no keys are read.
+// Standalone host: serves apps/web/dist and mounts the relay at /relay (allow-listed pass-through plus an in-memory hourly cache of the rate-limited sources; nothing is written to disk; no keys are read).
 //   PORT (default 8080), HOST (default 127.0.0.1; 0.0.0.0 to listen on every interface),
 //   WEB_DIST (default apps/web/dist), RELAY_ALLOWED_ORIGINS (comma list or *, default none = same-origin only)
 import { createReadStream, readFileSync } from 'node:fs';
@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { RelayCache } from './cache';
 import { createRelay, type FetchLike } from './handler';
 import { nodeListener } from './adapter';
 import { contentSecurityPolicy, inlineScriptHash, inlineScripts } from './csp';
@@ -15,6 +16,8 @@ export interface NodeServerOptions {
   webDist: string;
   fetch?: FetchLike;
   allowedOrigins?: string[] | '*';
+  /** the relay's answer cache (default: in memory); `false` turns the cache and the request-shape check off */
+  cache?: RelayCache | false;
 }
 
 /** The policy for a page: the hashes of its own inline scripts. */
@@ -31,7 +34,7 @@ function assetPolicy(webDist: string): string {
 
 export function createNodeServer(opts: NodeServerOptions): Server {
   const policy = assetPolicy(opts.webDist);
-  const relay = nodeListener(createRelay({ fetch: opts.fetch ?? ((u, i) => fetch(u, i)), allowedOrigins: opts.allowedOrigins }));
+  const relay = nodeListener(createRelay({ fetch: opts.fetch ?? ((u, i) => fetch(u, i)), allowedOrigins: opts.allowedOrigins, cache: opts.cache }));
   return createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
     if (path === '/relay' || path.startsWith('/relay/')) {

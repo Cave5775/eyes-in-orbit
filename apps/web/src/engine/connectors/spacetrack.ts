@@ -37,7 +37,7 @@ const isBadLogin = (status: number, text: string): boolean => {
 
 /**
  * Space-Track cannot be called from a browser: its login sets a cross-site session cookie and its answers carry no CORS headers.
- * The stateless relay does login, one query and logout in a single call, `POST <relayBase>/spacetrack` with the JSON body
+ * The relay does login, one query and logout in a single call, `POST <relayBase>/spacetrack` with the JSON body
  * `{ identity, password, query }` (query = a path under `/basicspacedata/query/`), and answers with the query's status, body and
  * content type (400 bad request, 403 not allow-listed, 502 upstream failure). The browser holds no cookie.
  *
