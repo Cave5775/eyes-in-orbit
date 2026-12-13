@@ -79,12 +79,12 @@ Topics: only `iss` is a real topic; everything else is always pushed after `star
 
 An `rpc` that fails answers `{ ok: false, error: RpcError }`, `RpcError = { message, name?, retryAt?, limited? }`. A request the engine's limiter refused carries `limited: true` and `retryAt` (ms since epoch when asking is possible again); the message reads `rate limited until HH:MMZ (reason)`. Other failures carry the error message (`unknown entity <id>`, `unknown method <name>`, validation messages, upstream `HTTP <status> for <url>` texts).
 
-**Health payload.** Each `ConnectorHealth` (the `health` RPC and the `health` event) keeps its raw fields (`status` idle|ok|error|disabled|stub, `lastOkAt`, `lastError`, `nextRunAt`, `runs`, `note`, `fromCache`) plus `failures` (consecutive failed runs), `offline` (offline mode, `VITE_OFFLINE=1`, and the connector needs the network), `limit` (the request budget from the engine's limiter, below) and `feed`, computed by the engine with `classifyFeed` (`packages/core/src/feed-state.ts`):
+**Health payload.** Each `ConnectorHealth` (the `health` RPC and the `health` event) keeps its raw fields (`status` idle|ok|error|disabled|stub, `lastOkAt`, `lastError`, `nextRunAt`, `runs`, `note`, `fromCache`) plus `running` (a run is going on now), `failures` (consecutive failed runs), `offline` (offline mode, `VITE_OFFLINE=1`, and the connector needs the network), `limit` (the request budget from the engine's limiter, below) and `feed`, computed by the engine with `classifyFeed` (`packages/core/src/feed-state.ts`):
 
 ```ts
 feed: {
   level: 'ok' | 'orange' | 'red' | 'off', // green | degraded, data or a temporary cause | nothing usable | disabled/offline/stub/not run
-  reason: FeedReason,  // ok idle disabled offline stub no-credentials partial backoff rate-limited timeout server-error no-ephemeris stale blocked unreachable auth invalid repeated error
+  reason: FeedReason,  // ok idle running disabled offline stub no-credentials partial backoff rate-limited timeout server-error no-ephemeris stale blocked unreachable auth invalid repeated error
   note?: string,       // the last error (or the connector note when ok)
   retryUtc?: string,   // 'HH:MMZ' when the message says the feed is waiting for a retry time
   hasData: boolean,    // an earlier run delivered data the app still holds

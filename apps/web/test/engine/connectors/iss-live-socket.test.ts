@@ -60,6 +60,22 @@ describe('iss-live over a browser WebSocket', () => {
     vi.restoreAllMocks();
   });
 
+  it('reports that it delivers once values arrive, not at the connect', async () => {
+    const { ctx, start } = setup();
+    const delivering = vi.fn();
+    Object.assign(ctx, { delivering });
+    const { run, ws } = await start();
+    ws.fire('open');
+    ws.message('CONOK,S1,50000,5000,*');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(delivering).not.toHaveBeenCalled();
+    ws.message('U,1,1,7344.5|12.5');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(delivering).toHaveBeenCalled();
+    ws.message('END');
+    expect(await run).toBe('ok');
+  });
+
   it('closes the socket when the tab stopped polling while the limiter was being asked (signal aborted before the socket exists)', async () => {
     const { ctx } = setup();
     const ctl = new AbortController();

@@ -11,6 +11,7 @@ export type FeedLevel = 'ok' | 'orange' | 'red' | 'off';
 export type FeedReason =
   | 'ok'
   | 'idle'
+  | 'running'
   | 'disabled'
   | 'offline'
   | 'stub'
@@ -72,6 +73,7 @@ const feed = (level: FeedLevel, reason: FeedReason, hasData: boolean, note?: str
  * The one place that turns a connector's health record into a colour level and a reason.
  *
  * - off: disabled, OFFLINE mode (network connectors), stub (needs credentials / not implemented), not run yet
+ *   (reason `running` while the first run is still going)
  * - ok with an error text left over (`softFail`): orange; reason backoff / rate-limited / partial / no-ephemeris / the cause / stale
  * - a request block still in force (`limit.blockedUntil`: 403/429, Retry-After, repeated failures, a failed login's wait) is
  *   orange `rate-limited` with the retry time, except a rejected login (auth), which stays red
@@ -88,7 +90,7 @@ export function classifyFeed(h: ConnectorHealth, now = Date.now()): FeedState {
   }
   if (h.status === 'stub') return feed('off', /^needs\b/i.test(h.note ?? '') ? 'no-credentials' : 'stub', false, h.note);
   if (h.offline && h.status !== 'idle') return feed('off', 'offline', hasData, h.fromCache ? 'OFFLINE=1: serving cached data' : (h.note ?? 'OFFLINE=1'));
-  if (h.status === 'idle') return feed('off', 'idle', hasData, h.note);
+  if (h.status === 'idle') return feed('off', h.running ? 'running' : 'idle', hasData, h.note);
 
   const blockedUntil = h.limit?.blockedUntil;
   if (blockedUntil !== undefined && blockedUntil > now && h.limit?.blockKind !== 'failure' && !(h.status === 'error' && classifyCause(msg) === 'auth')) {
