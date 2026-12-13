@@ -21,7 +21,7 @@ function harness(over: Partial<DataServiceOptions> & { postHook?: (msg: FromWork
   const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ results: [ll2()] }), { status: 200 }));
   const service: DataService = createDataService({
     kv, fetch: over.fetch ?? fetchMock, withLock: inProcessLock(), jitterMs: 0,
-    storage: { persist: async () => true, estimate: async () => ({ usage: 1234, quota: 5_000_000 }) },
+    storage: { persisted: async () => true, estimate: async () => ({ usage: 1234, quota: 5_000_000 }) },
     connectors: ({ credentials }) => [bodies, createLaunchlibrary(credentials)],
     ...over,
     post: (msg, transfer) => { over.postHook?.(msg); posted.push({ msg, transfer }); },
@@ -76,6 +76,34 @@ describe('data worker protocol', () => {
     expect(await h.rpc('minorPlanetIndex')).toBeNull();
     await expect(h.rpc('describe', 'no-such-entity')).rejects.toThrow(/unknown entity/);
     await expect(h.rpc('archiveImages', 'x', '../bad')).rejects.toThrow(/required/);
+    await h.service.stop();
+  });
+
+  it('re-reads persisted() with the estimate, and a worker cannot ask for persist at all', async () => {
+    let granted = false;
+    const storage = { persisted: async () => granted, estimate: async () => ({ usage: 1, quota: 2 }) };
+    const h = harness({ storage });
+    await h.service.ready;
+    expect((await h.rpc('health')).storage.persisted).toBe(false);
+    granted = true; // the page's grant arrives after the worker started
+    expect((await h.rpc('health')).storage.persisted).toBe(true);
+    // @ts-expect-error a worker is never handed persist(): the option type leaves it out
+    const withPersist: DataServiceOptions['storage'] = { ...storage, persist: async () => true };
+    expect(withPersist).toBeDefined();
+    await h.service.stop();
+  });
+
+  it('keeps polling when every storage write fails, and reports it as the storage error', async () => {
+    class Full extends MemoryKv {
+      override async put(): Promise<void> { throw new DOMException('full', 'QuotaExceededError'); }
+      override async putBlob(): Promise<void> { throw new DOMException('full', 'QuotaExceededError'); }
+    }
+    const h = harness({ kv: new Full() });
+    await h.service.ready;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(h.fetchMock).toHaveBeenCalled(); // the limiter's state could not be written, the request went out anyway
+    expect(await h.rpc('launches')).toHaveLength(1);
+    expect((await h.rpc('health')).storage.error).toMatch(/QuotaExceeded/);
     await h.service.stop();
   });
 

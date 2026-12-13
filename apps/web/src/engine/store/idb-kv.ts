@@ -26,8 +26,17 @@ interface KvRecord { key: string; value: unknown; fetchedAt: number; ttlMs: numb
 interface BlobRecord { key: string; data: Uint8Array }
 interface BlobMeta { key: string; bytes: number; fetchedAt: number; ttlMs: number; usedAt: number }
 
-/** Called when a write failed with QuotaExceededError. Free space (trim tiles, then MPCORB chunks) and return true to retry the write once. */
-export type QuotaHook = (err: unknown, info: { store: 'kv' | 'blob'; key: string }) => Promise<boolean> | boolean;
+/** What a quota hook is told about the failing write. `attempt` counts the hook calls for this write (1 first); `stage` is the hook's own progress marker, kept across the calls of one write. */
+export interface QuotaInfo { store: 'kv' | 'blob'; key: string; attempt?: number; stage?: number }
+
+/**
+ * Called when a write failed with QuotaExceededError. Free space and return true to retry the write; return false when nothing
+ * could be freed. The hook is called again (up to `MAX_RELIEF_STEPS` times per write) when the retry fails once more, so it can free in stages.
+ */
+export type QuotaHook = (err: unknown, info: QuotaInfo) => Promise<boolean> | boolean;
+
+/** The most hook calls (and so staged frees) one write gets. */
+export const MAX_RELIEF_STEPS = 4;
 
 export interface IdbKvOptions {
   /** the IndexedDB factory (default `indexedDB`; tests pass a fake) */
@@ -77,13 +86,17 @@ export function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction)
   }
 }
 
-/** Run `write`; on QuotaExceededError ask `hook` to free space and run it once more when the hook says so. */
-export async function withQuotaRetry<T>(write: () => Promise<T>, hook: QuotaHook | undefined, info: { store: 'kv' | 'blob'; key: string }): Promise<T> {
-  try {
-    return await write();
-  } catch (err) {
-    if (!hook || !isQuotaError(err) || !(await hook(err, info))) throw err;
-    return write();
+/** Run `write`; on QuotaExceededError ask `hook` to free space and run it again when the hook says so (staged: up to `MAX_RELIEF_STEPS` times). */
+export async function withQuotaRetry<T>(write: () => Promise<T>, hook: QuotaHook | undefined, info: QuotaInfo): Promise<T> {
+  const ctx: QuotaInfo = { ...info, attempt: 0 };
+  for (;;) {
+    try {
+      return await write();
+    } catch (err) {
+      if (!hook || !isQuotaError(err) || ctx.attempt! >= MAX_RELIEF_STEPS) throw err;
+      ctx.attempt!++;
+      if (!(await hook(err, ctx))) throw err;
+    }
   }
 }
 

@@ -4,6 +4,7 @@ import { guardedFetch } from '../net/guarded-fetch';
 import { inProcessLock, type WithLock } from '../net/lock';
 import type { Connector } from '../scheduler';
 import type { KvStore } from '../store';
+import { isQuotaError } from '../store/types';
 
 /**
  * Minor planets from the Minor Planet Center's MPCORB (about 1.4 million osculating orbits, https://www.minorplanetcenter.net/iau/MPCORB.html),
@@ -233,23 +234,51 @@ async function dropGeneration(store: KvStore, gen: number): Promise<void> {
 }
 
 /** Write a packed container as a new generation of chunk rows, then the meta row, then drop the older generations. */
-async function storePacked(store: KvStore, bytes: Uint8Array, now: number): Promise<StoredMeta> {
+export async function storePacked(store: KvStore, bytes: Uint8Array, now: number): Promise<StoredMeta> {
   const u = readContainer(bytes);
   const gen = now;
   const old = (await store.get<StoredMeta>(MPCORB_META_KEY))?.value;
   const orphan = (await store.get<{ gen: number }>(MPCORB_PENDING_KEY))?.value;
-  await store.put(MPCORB_PENDING_KEY, { gen }, MPCORB_TTL_MS, now);
   const chunks = Math.ceil(u.count / CHUNK_SIZE);
   const chunkBytes: number[] = [];
-  for (let k = 0; k < chunks; k++) {
-    const chunk = sliceOrbits(u, k * CHUNK_SIZE, (k + 1) * CHUNK_SIZE);
-    chunkBytes.push(chunk.length);
-    await store.putBlob(mpcorbChunkKey(gen, k), chunk, MPCORB_TTL_MS, now);
+  let marked = false;
+  try {
+    await store.put(MPCORB_PENDING_KEY, { gen }, MPCORB_TTL_MS, now);
+    marked = true;
+    for (let k = 0; k < chunks; k++) {
+      const chunk = sliceOrbits(u, k * CHUNK_SIZE, (k + 1) * CHUNK_SIZE);
+      chunkBytes.push(chunk.length);
+      await store.putBlob(mpcorbChunkKey(gen, k), chunk, MPCORB_TTL_MS, now);
+    }
+    // every chunk must still be there (a full store may have evicted rows): a commit over missing rows would read as no catalogue
+    for (let k = 0; k < chunks; k++) {
+      if ((await store.blobInfo(mpcorbChunkKey(gen, k)))?.bytes !== chunkBytes[k]) throw new Error(`minor planet chunk ${k} is gone before the commit`);
+    }
+  } catch (err) {
+    // the refresh failed: its own partial rows go, the old complete set stays readable
+    await dropGeneration(store, gen).catch(() => undefined);
+    if (marked) await store.delete(MPCORB_PENDING_KEY).catch(() => undefined);
+    throw err;
   }
   const meta: StoredMeta = {
     ...u.meta, count: u.count, gen, chunks, chunkSize: CHUNK_SIZE, bytes: chunkBytes.reduce((a, b) => a + b, 0), chunkBytes, fetchedAt: now,
   };
-  await store.put(MPCORB_META_KEY, meta, MPCORB_TTL_MS, now); // the commit
+  try {
+    try {
+      await store.put(MPCORB_META_KEY, meta, MPCORB_TTL_MS, now); // the commit
+    } catch (err) {
+      // every new chunk is stored and verified: only now may the old generation make room, meta row first (it never reads ready
+      // half deleted), then one more try. Without room the refresh fails and the old set is already gone, never half there.
+      if (!isQuotaError(err) || old?.gen === undefined || old.gen === gen) throw err;
+      await store.delete(MPCORB_META_KEY);
+      await dropGeneration(store, old.gen);
+      await store.put(MPCORB_META_KEY, meta, MPCORB_TTL_MS, now);
+    }
+  } catch (err) {
+    await dropGeneration(store, gen).catch(() => undefined);
+    await store.delete(MPCORB_PENDING_KEY).catch(() => undefined);
+    throw err;
+  }
   await store.delete(MPCORB_PENDING_KEY);
   for (const g of new Set([old?.gen, orphan?.gen])) if (g !== undefined && g !== gen) await dropGeneration(store, g);
   return meta;

@@ -1,5 +1,5 @@
 import { FERMI_NORAD, HUBBLE_NORAD, SPACE_OBSERVATORY_META, XMM_NORAD, observatoryAttrs, type Omm, type StreamLink } from '@eio/core';
-import { backoffKey, clearBackoff, isBackedOff, isBlockError, isConnectError, readBackoff, recordFailure, type Backoff } from '../backoff';
+import { backoffKey, clearBackoff, isBackedOff, isBlockError, isConnectError, putGate, readBackoff, recordFailure, type Backoff } from '../backoff';
 import type { NewEntity } from '../hub';
 import { LimitedError } from '../net/limiter';
 import { resolveUpstream } from '../net/upstream';
@@ -173,7 +173,7 @@ async function failGroup(store: KvStore, source: string, err: unknown): Promise<
   const message = err instanceof Error ? err.message : String(err);
   if (!isOpaqueFailure(message)) return recordFailure(store, source, err);
   const gate: Backoff = { failures: 1, notBefore: Date.now() + OPAQUE_GATE_MS, message };
-  await store.put(backoffKey(source), gate, 2 * 3600_000);
+  await putGate(store, source, gate, 2 * 3600_000);
   return gate;
 }
 
@@ -201,7 +201,7 @@ export function createCelestrak(): Connector {
       const was = (await ctx.store.get<string>(UPSTREAM_KEY))?.value;
       if (was !== kind) {
         if (was !== undefined) await clearCelestrakBackoffs(ctx.store);
-        await ctx.store.put(UPSTREAM_KEY, kind, 10 * 365 * 86_400_000);
+        await ctx.store.put(UPSTREAM_KEY, kind, 10 * 365 * 86_400_000).catch(() => undefined); // a full store must not stop the run
       }
       for (const group of FETCH_ORDER) {
         const source = `${CELESTRAK_CACHE_PREFIX}${group}`;

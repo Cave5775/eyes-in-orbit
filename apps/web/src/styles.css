@@ -553,6 +553,7 @@ body.floating-resize, body.floating-resize * { cursor: nwse-resize !important; }
 }
 .ds-status { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 12px; font-stretch: var(--narrow); color: var(--ink); }
 .ds-status .mono { font-size: 11px; }
+.ds-storage { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 @media (max-width: 960px) {
   .ds-btn-state { display: none; }
 }

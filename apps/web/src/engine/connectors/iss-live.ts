@@ -150,6 +150,11 @@ export const issLive: Connector = {
     const socket = await guardedWebSocket(ctx.http.limiter, 'iss-live', URL, PROTOCOL);
     if ('limited' in socket) throw new LimitedError('iss-live', socket.retryAt, socket.reason, socket.kind, socket.blockKind);
     const ws = socket.ws;
+    // this tab lost the lead while the limiter was being asked: the socket was opened for nothing
+    if (ctx.signal?.aborted) {
+      socket.cancel();
+      return;
+    }
     return new Promise<void>((resolve, reject) => {
       const state = ISS_ITEMS.map(() => [null, null] as (string | null)[]);
       const pending = new Map<string, TelemetryPoint>();
@@ -179,6 +184,9 @@ export const issLive: Connector = {
         if (topic === 'iss' && count === 0) end();
       };
       ctx.hub.on('topic', onTopic);
+      // this tab stopped polling (another tab leads now): close the connection
+      const onAbort = () => end();
+      ctx.signal?.addEventListener('abort', onAbort, { once: true });
 
       const end = (err?: Error) => {
         if (ended) return;
@@ -186,6 +194,7 @@ export const issLive: Connector = {
         ctx.clock.clearTimeout(idle);
         ctx.clock.clearInterval(flush);
         ctx.hub.off('topic', onTopic);
+        ctx.signal?.removeEventListener('abort', onAbort);
         // a failure closes the socket as a failure; a wanted end (nobody subscribed, the feed said END) is not a failed connect
         if (err) { try { ws.close(); } catch { /* already closed */ } } else socket.cancel();
         if (err) {

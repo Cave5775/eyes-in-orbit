@@ -1,7 +1,7 @@
 import { XMLParser } from 'fast-xml-parser';
 import { observatoryAttrs, type DsnLink, type DsnSnapshot } from '@eio/core';
 import type { Connector } from '../scheduler';
-import type { NewEntity } from '../hub';
+import type { Hub, NewEntity } from '../hub';
 import { LimitedError } from '../net/limiter';
 import { DSN_STATIONS, DSN_STATION_OBSERVATORY, activeTargets, dsnCodes, probeEntity, probeId, surfaceRoverEntities } from './dsn-targets';
 
@@ -134,11 +134,11 @@ export const dsn: Connector = {
           snapshot = parseDsn(text);
         } catch (err) {
           const n = badParses + 1;
-          await ctx.store.put(PARSE_FAILURES_KEY, n, 86_400_000);
+          await ctx.store.put(PARSE_FAILURES_KEY, n, 86_400_000).catch(() => undefined); // the block below still holds when storage is full
           await ctx.http.limiter.block('dsn', Math.min(30_000 * 2 ** (Math.min(n, 20) - 1), 10 * 60_000), `backoff after ${n} unreadable answer${n === 1 ? '' : 's'}`, 'failure');
           throw err;
         }
-        await ctx.store.delete(PARSE_FAILURES_KEY);
+        await ctx.store.delete(PARSE_FAILURES_KEY).catch(() => undefined);
         workingUrl = url;
         break;
       } catch (err) {
@@ -149,17 +149,21 @@ export const dsn: Connector = {
     if (!snapshot) throw new Error(errors.join(' | '));
     ctx.hub.setDsn(snapshot);
     ctx.health.note = `${snapshot.links.length} dishes via ${workingUrl}`;
-
-    const now = Date.now();
-    // the surface rovers (MSL, M20) are entities of the surface-site table; they only get the link attrs here
-    for (const code of dsnCodes()) {
-      const prev = ctx.hub.graph.get(probeId(code));
-      const attrs = probeAttrs(code, snapshot.links);
-      const wasTracked = prev?.attrs?.dish != null, tracked = attrs.dish != null;
-      const recent = now - (lastAttrUpdate.get(code) ?? 0) < ATTR_REFRESH_MS;
-      if (!prev || (!tracked && !wasTracked) || (recent && tracked === wasTracked)) continue;
-      lastAttrUpdate.set(code, now);
-      ctx.hub.upsert({ ...prev, attrs: { ...prev.attrs, ...attrs } });
-    }
+    applyDsnLinks(ctx.hub, snapshot);
   },
 };
+
+/** The link attributes of the probe entities from a snapshot (also what a follower tab does with the snapshot the leader sends). */
+export function applyDsnLinks(hub: Hub, snapshot: DsnSnapshot): void {
+  const now = Date.now();
+  // the surface rovers (MSL, M20) are entities of the surface-site table; they only get the link attrs here
+  for (const code of dsnCodes()) {
+    const prev = hub.graph.get(probeId(code));
+    const attrs = probeAttrs(code, snapshot.links);
+    const wasTracked = prev?.attrs?.dish != null, tracked = attrs.dish != null;
+    const recent = now - (lastAttrUpdate.get(code) ?? 0) < ATTR_REFRESH_MS;
+    if (!prev || (!tracked && !wasTracked) || (recent && tracked === wasTracked)) continue;
+    lastAttrUpdate.set(code, now);
+    hub.upsert({ ...prev, attrs: { ...prev.attrs, ...attrs } });
+  }
+}

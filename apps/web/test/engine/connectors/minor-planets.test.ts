@@ -250,8 +250,9 @@ describe('chunks and the atomic write', () => {
     // the meta row still names the old generation, whose rows are intact
     expect(await storedMinorPlanets(d.store)).toMatchObject({ meta: { gen: T0, count: 20 } });
     expect((await readMinorPlanetChunk(d.store, 0))!.count).toBe(20);
-    expect(await d.store.blobInfo(mpcorbChunkKey(T0 + 31 * DAY, 0))).toBeDefined(); // the orphan of the attempt that died
-    // the next download (two days later, so the limiter spacing has passed) replaces everything and drops old and orphan rows
+    expect(await d.store.blobInfo(mpcorbChunkKey(T0 + 31 * DAY, 0))).toBeUndefined(); // the failed attempt cleaned up its own rows
+    expect(await d.store.get('mpcorb:pending:v1')).toBeUndefined();
+    // the next download (two days later, so the limiter spacing has passed) replaces the old set
     d.t.now = T0 + 33 * DAY;
     const r = await downloadMinorPlanets({ ...d, fetch: fakeMpc({ gz: bigGz, lastModified: newer }).impl });
     expect(r.meta).toMatchObject({ gen: T0 + 33 * DAY, count: CHUNK_SIZE + 5, chunks: 2 });

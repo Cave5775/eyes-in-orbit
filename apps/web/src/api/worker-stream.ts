@@ -22,13 +22,28 @@ export class WorkerStream {
     this.off?.();
     this.off = this.link.onEvent((m) => this.onMessage(m, false));
     this.link.send({ kind: 'start' });
+    this.watchVisibility();
     this.onState('live');
     if (this.topics.size) this.send({ op: 'subscribe', topics: [...this.topics] });
+  }
+
+  private offVisible: (() => void) | undefined;
+
+  /** tell the worker whether this page is visible, now and when it changes */
+  private watchVisibility(): void {
+    this.offVisible?.();
+    if (typeof document === 'undefined') return;
+    const send = () => this.link.send({ kind: 'visibility', visible: document.visibilityState === 'visible' });
+    document.addEventListener('visibilitychange', send);
+    this.offVisible = () => document.removeEventListener('visibilitychange', send);
+    send();
   }
 
   stop(): void {
     this.off?.();
     this.off = undefined;
+    this.offVisible?.();
+    this.offVisible = undefined;
     this.link.send({ kind: 'stop' });
   }
 

@@ -2,24 +2,14 @@ import type { ClientMessage, CredentialInfo } from '@eio/core';
 import type { MinorPlanetIndex, MinorPlanetStatus, StorageInfo } from '../api/types';
 import { ArchiveImagesService } from '../engine/archive';
 import { engineConfig, type EngineConfig } from '../engine/config';
-import { bodies } from '../engine/connectors/bodies';
-import { celestrak } from '../engine/connectors/celestrak';
-import { dsn } from '../engine/connectors/dsn';
-import { flightclub } from '../engine/connectors/flightclub';
-import { horizons } from '../engine/connectors/horizons';
-import { horizonsBodies } from '../engine/connectors/horizons-bodies';
-import { issLive } from '../engine/connectors/iss-live';
-import { issRest } from '../engine/connectors/iss-rest';
-import { createLaunchlibrary, syncLaunchEntities } from '../engine/connectors/launchlibrary';
+import { defaultConnectors } from '../engine/connectors/all';
+import { syncLaunchEntities } from '../engine/connectors/launchlibrary';
 import {
-  CREDIT, MPCORB_META_KEY, createMinorPlanets, downloadMinorPlanets, mpcorbChunkKey, storedMinorPlanets, type StoredMeta,
+  CREDIT, MPCORB_META_KEY, downloadMinorPlanets, mpcorbChunkKey, storedMinorPlanets, type StoredMeta,
 } from '../engine/connectors/minor-planets';
-import { observatories } from '../engine/connectors/observatories';
 import { TextureService } from '../engine/textures';
-import { snapi, searchNews } from '../engine/connectors/snapi';
-import { createSpacetrack } from '../engine/connectors/spacetrack';
-import { readTraverse, surfaceSites } from '../engine/connectors/surface-sites';
-import { notam, satnogs, webcastOcr } from '../engine/connectors/stubs';
+import { searchNews } from '../engine/connectors/snapi';
+import { readTraverse } from '../engine/connectors/surface-sites';
 import { CREDENTIAL_FIELDS, Credentials } from '../engine/credentials';
 import { DescribeService } from '../engine/describe/service';
 import { Http, LimitedError } from '../engine/http';
@@ -30,7 +20,10 @@ import type { WithLock } from '../engine/net/lock';
 import { defaultUpstreams, setAppBase, setUpstreams } from '../engine/net/upstream';
 import { Scheduler, type Connector } from '../engine/scheduler';
 import { EntitySearch } from '../engine/search';
+import { createQuotaRelief } from '../engine/store/quota-relief';
+import { watchWrites } from '../engine/store/write-watch';
 import { PRUNE_KEEP_PREFIXES, PRUNE_MAX_AGE_MS, openKv, readOnlyKv, type KvStore } from '../engine/store';
+import { TabSync, browserTabs, type TabsOptions } from '../engine/tab-sync';
 import { TelemetryService } from '../engine/telemetry';
 import { TileService } from '../engine/tiles';
 import {
@@ -57,12 +50,14 @@ export interface DataServiceOptions {
   appBase?: string;
   /** replaces the connector list (tests) */
   connectors?: (deps: { credentials: Credentials; withLock: WithLock }) => Connector[];
-  /** `navigator.storage` (tests pass a stub) */
-  storage?: Pick<StorageManager, 'persist' | 'estimate'>;
+  /** `navigator.storage` (tests pass a stub). `persist` is deliberately absent: only a window may ask for it (`lib/persist-storage.ts`); a worker only reads `persisted()` */
+  storage?: Pick<StorageManager, 'persisted' | 'estimate'>;
   /** BroadcastChannel factory for credential changes between tabs (default the browser's; tests pass a fake, `null` turns it off) */
   channel?: ((name: string) => ChannelLike) | null;
   /** replaces the request-limit table (tests; default the real one) */
   limits?: ConstructorParameters<typeof Limiter>[1] extends infer O ? (O extends { limits?: infer L } ? L : never) : never;
+  /** how this tab finds the others (Web Locks and a channel): only one tab polls, the rest show its data. Default the browser's; `null` = every tab polls for itself (also the case with a memory store) */
+  tabs?: TabsOptions | null;
   /** random start jitter of the connectors (default 1 s) */
   jitterMs?: number;
   /** the smallest MPCORB download that counts as the real file (tests use a 20-line sample) */
@@ -77,6 +72,9 @@ export interface DataService {
   /** stop the connectors and close the store */
   stop(): Promise<void>;
 }
+
+const MP_BEAT_MS = 10_000;
+const MP_REMOTE_MS = 30_000;
 
 const rpcError = (err: unknown): RpcError => {
   if (err instanceof LimitedError) return { message: err.message, name: err.name, limited: true, retryAt: err.retryAt };
@@ -104,6 +102,8 @@ export function createDataService(opts: DataServiceOptions): DataService {
 
   const hub = new Hub();
   let kv!: KvStore;
+  let watched: ReturnType<typeof watchWrites> | undefined;
+  let mpGone = false;
   let closeKv: (() => void) | undefined;
   let storage: StorageInfo = { persistent: false };
   let scheduler!: Scheduler;
@@ -115,6 +115,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
   let tiles!: TileService;
   let limiter!: Limiter;
   let textures!: TextureService;
+  let sync!: TabSync;
   const search = new EntitySearch(hub);
 
   // ---- push (the old /stream)
@@ -130,7 +131,8 @@ export function createDataService(opts: DataServiceOptions): DataService {
   };
   const emitIf = (msg: WorkerEvent, topic?: string) => { if (started && (!topic || topics.has(topic))) emit(msg); };
   let healthTimer: ReturnType<typeof setTimeout> | undefined;
-  const pushHealth = async () => emit({ type: 'health', connectors: await hub.healthList() });
+  const ownHealth = async () => sync.health(await hub.healthList());
+  const pushHealth = async () => emit({ type: 'health', connectors: await ownHealth() });
   const listeners: [Parameters<Hub['on']>[0], (p: never) => void][] = [];
   const listen = <K extends Parameters<Hub['on']>[0]>(event: K, fn: (p: never) => void) => {
     hub.on(event, fn as never);
@@ -141,9 +143,24 @@ export function createDataService(opts: DataServiceOptions): DataService {
   let mp: MinorPlanetStatus = { state: 'none' };
   let mpRun: Promise<MinorPlanetStatus> | undefined;
   let mpCtl: AbortController | undefined;
-  const setMp = (status: MinorPlanetStatus) => {
+  /** what another tab's download last said; a tab that stops sending (closed mid-download) stops counting after a while */
+  let mpRemote = false;
+  let mpExpiry: ReturnType<typeof setTimeout> | undefined;
+  const showMp = (status: MinorPlanetStatus) => {
     mp = status;
     emitIf({ type: 'minorPlanets', status });
+  };
+  const setMp = (status: MinorPlanetStatus) => {
+    showMp(status);
+    sync?.publishMp(status);
+  };
+  const mpNow = async (): Promise<MinorPlanetStatus> => (mpRun || mpRemote ? mp : await mpStored());
+  const onRemoteMp = (status: MinorPlanetStatus) => {
+    if (mpRun) return;
+    clearTimeout(mpExpiry);
+    mpRemote = status.state === 'downloading';
+    showMp(status);
+    if (mpRemote) mpExpiry = setTimeout(() => { mpRemote = false; void mpStored().then(showMp, () => undefined); }, MP_REMOTE_MS);
   };
   const mpStored = async (): Promise<MinorPlanetStatus> => {
     const s = await storedMinorPlanets(kv);
@@ -156,13 +173,15 @@ export function createDataService(opts: DataServiceOptions): DataService {
       if (!mpCtl?.signal.aborted) return mpRun;
       await mpRun.catch(() => undefined);
     }
+    mpGone = false;
     const ctl = (mpCtl = new AbortController());
+    const mpBeat = setInterval(() => sync?.publishMp(mp), MP_BEAT_MS); // the other tabs expire a download they stop hearing about
     const run = (async (): Promise<MinorPlanetStatus> => {
       const before = await mpStored();
       try {
         await downloadMinorPlanets({
           store: kv, limiter, withLock, offline: config.offline || http.offline, signal: ctl.signal, fetch: opts.fetch, minOrbits: opts.minOrbits,
-          onPhase: (phase) => setMp({ ...before, state: 'downloading', phase }),
+          onPhase: (phase) => setMp({ ...(mpGone ? {} : before), state: 'downloading', phase }),
         }, { force: o?.force });
         setMp(await mpStored());
       } catch (err) {
@@ -170,7 +189,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
         setMp(ctl.signal.aborted ? await mpStored() : { ...(await mpStored()), state: 'failed', error: err instanceof Error ? err.message : String(err) });
       }
       return mp;
-    })().finally(() => { mpRun = undefined; mpCtl = undefined; });
+    })().finally(() => { mpRun = undefined; mpCtl = undefined; clearInterval(mpBeat); });
     return (mpRun = run);
   };
 
@@ -205,6 +224,11 @@ export function createDataService(opts: DataServiceOptions): DataService {
       const e = await opts.storage?.estimate();
       if (e) storage = { ...storage, usageBytes: e.usage, quotaBytes: e.quota };
     } catch { /* an estimate is a courtesy */ }
+    try {
+      // the page asks for persistence and its grant may arrive after this worker started: read it again each time
+      const persisted = await opts.storage?.persisted?.();
+      if (persisted !== undefined) storage = { ...storage, persisted };
+    } catch { /* ignore */ }
   };
 
   // ---- RPC: one case per Api method
@@ -245,7 +269,9 @@ export function createDataService(opts: DataServiceOptions): DataService {
       case 'iss': return { value: { fix: hub.issFix, telemetry: [...hub.telemetry.values()], arrays: hub.issArrays } };
       case 'health': {
         await readEstimate(); // the estimate moves while the app runs
-        return { value: { serverTime: Date.now(), entityCount: hub.graph.size, connectors: await hub.healthList(), storage } };
+        // a failed store write (any caller) shows as the storage error until the next write succeeds
+        const failing = watched?.writeError;
+        return { value: { serverTime: Date.now(), entityCount: hub.graph.size, connectors: await ownHealth(), storage: failing && !storage.error ? { ...storage, error: failing } : storage } };
       }
       case 'ascent': return { value: telemetry.series(String(a[0])) ?? null };
       case 'traverse': return { value: (await readTraverse(kv, String(a[0]))) ?? null };
@@ -264,7 +290,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
         const bytes = a[1] ? await textures.preview(String(a[0])) : await textures.get(String(a[0]));
         return bytes ? { value: bytes, transfer: [bytes] } : { value: null };
       }
-      case 'minorPlanetsStatus': return { value: mpRun ? mp : await mpStored() };
+      case 'minorPlanetsStatus': return { value: await mpNow() };
       case 'minorPlanetsDownload': return { value: await minorPlanetsDownload(a[0]) };
       case 'minorPlanetsCancel':
         mpCtl?.abort(new Error('stopped'));
@@ -290,18 +316,28 @@ export function createDataService(opts: DataServiceOptions): DataService {
 
   // ---- startup
   const init = async (): Promise<void> => {
-    if (opts.kv) kv = opts.kv;
+    let inner: KvStore;
+    if (opts.kv) inner = opts.kv;
     else {
-      const opened = await openKv();
-      kv = opened.kv;
-      closeKv = () => (kv as unknown as { close?: () => void }).close?.();
+      // a full store frees tiles, textures and the minor-planet set, in that order, instead of failing every write
+      const opened = await openKv({
+        onQuotaExceeded: createQuotaRelief({
+          store: () => kv,
+          onMinorPlanetsChanged: () => {
+            // a download that runs shows no stored counts any more (the old set is gone); one that does not shows what is stored
+            if (mpRun) { mpGone = true; setMp({ state: mp.state, ...(mp.phase ? { phase: mp.phase } : {}) }); } else void mpStored().then(setMp, () => undefined);
+          },
+          // the download holds this lock; a small write that finds it taken leaves every minor-planet row alone
+          tryLock: typeof navigator !== 'undefined' && navigator.locks
+            ? <T>(name: string, fn: () => Promise<T>) => navigator.locks.request(name, { ifAvailable: true }, async (lock) => (lock ? await fn() : undefined)) as Promise<T | undefined>
+            : undefined,
+        }),
+      });
+      inner = opened.kv;
+      closeKv = () => (inner as unknown as { close?: () => void }).close?.();
       storage = { persistent: opened.persistent, ...(opened.error ? { error: opened.error } : {}) };
     }
-    try {
-      // a granted request means the browser will not evict the data under pressure; it is allowed to say no
-      const persisted = await opts.storage?.persist();
-      if (persisted !== undefined) storage = { ...storage, persisted };
-    } catch { /* ignore */ }
+    kv = watched = watchWrites(inner);
     await readEstimate();
     try {
       // the last good CelesTrak and MPCORB downloads are kept at any age (celestrak may stay unreachable for weeks)
@@ -337,17 +373,22 @@ export function createDataService(opts: DataServiceOptions): DataService {
     telemetry = new TelemetryService({ hub, store: kv, refresh: () => { syncLaunchEntities(hub); hub.flush(); } });
     await telemetry.load().catch(() => 0);
 
-    const connectors = opts.connectors?.({ credentials, withLock }) ?? [
-      bodies, flightclub, celestrak, createLaunchlibrary(credentials), snapi, surfaceSites, dsn, horizons, horizonsBodies, observatories,
-      createMinorPlanets({ withLock, fetch: opts.fetch, minOrbits: opts.minOrbits }), issRest, issLive, createSpacetrack({ credentials, fetch: opts.fetch }), satnogs, notam, webcastOcr,
-    ];
+    const connectors = opts.connectors?.({ credentials, withLock }) ?? defaultConnectors({ credentials, withLock, fetch: opts.fetch, minOrbits: opts.minOrbits });
     const off = new Set(config.disabledConnectors);
     for (const id of off) Object.assign(hub.healthOf(id), { status: 'disabled', note: 'disabled by configuration' });
 
     // the first pass reads the cache only: never the network, and no write to the real store
     const roStore = readOnlyKv(kv);
     const hydrateHttp = new Http(roStore, { offline: config.offline, fetch: opts.fetch, cacheOnly: true, limiter: new Limiter(roStore, { withLock }) });
-    scheduler = new Scheduler({ hub, config, store: kv, http, hydrate: { http: hydrateHttp, store: roStore } }, connectors.filter((c) => !off.has(c.id)), opts.jitterMs);
+    // one tab polls (the leader); the others read what it fetched. A lone tab, or no coordination available, leads at once.
+    sync = new TabSync({
+      hub, persistent: storage.persistent, onHealth: () => { if (started) void pushHealth(); }, onRemoteMp, onStoreChanged: () => { if (!mpRun && !mpRemote) void mpStored().then(showMp, () => undefined); },
+    }, opts.tabs === undefined ? browserTabs() : opts.tabs);
+    const role = await sync.start();
+    scheduler = new Scheduler({
+      hub, config, store: kv, http, hydrate: { http: hydrateHttp, store: roStore }, follower: role === 'follower', onRan: (id, shared) => sync.announceRan(id, shared),
+    }, connectors.filter((c) => !off.has(c.id)), opts.jitterMs);
+    sync.bind(scheduler); // the role as it is now, also when the lock came before the scheduler existed
     mp = await mpStored();
 
     listen('entities.changed', (e: { ids: string[]; at: number }) => emitIf({ type: 'entities.changed', ids: e.ids, at: e.at }));
@@ -366,12 +407,14 @@ export function createDataService(opts: DataServiceOptions): DataService {
     });
 
     await scheduler.start();
+    sync.attach();
   };
 
   const ready = init();
   let fatal = false;
   ready.catch((err) => {
     fatal = true;
+    sync?.stop(); // the leader lock must not stay with an engine that does not run
     opts.post({ kind: 'fatal', error: err instanceof Error ? err.message : String(err) });
   });
 
@@ -382,18 +425,23 @@ export function createDataService(opts: DataServiceOptions): DataService {
       if (msg.op === 'subscribe' && !topics.has(topic) && topics.size < MAX_TOPICS) {
         topics.add(topic);
         hub.subscribe(topic);
+        sync.setTopics(topics);
         if (topic === 'iss') {
           if (hub.issFix) emit({ type: 'iss.fix', fix: hub.issFix });
           if (hub.telemetry.size) emit({ type: 'iss.telemetry', points: [...hub.telemetry.values()] });
           if (hub.issArrays) emit({ type: 'iss.arrays', arrays: hub.issArrays });
         }
-      } else if (msg.op === 'unsubscribe' && topics.delete(topic)) hub.unsubscribe(topic);
+      } else if (msg.op === 'unsubscribe' && topics.delete(topic)) {
+        hub.unsubscribe(topic);
+        sync.setTopics(topics);
+      }
     }
   };
 
   const releaseTopics = (): void => {
     for (const t of topics) hub.unsubscribe(t);
     topics.clear();
+    sync?.setTopics(topics);
   };
 
   const dispatch = async (msg: ToWorker): Promise<void> => {
@@ -405,7 +453,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
         if (hub.launches.length) emit({ type: 'launches', launches: hub.launches });
         if (hub.articles.length) emit({ type: 'news', articles: hub.articles });
         if (hub.dsn.links.length) emit({ type: 'dsn', snapshot: hub.dsn });
-        emit({ type: 'minorPlanets', status: mpRun ? mp : await mpStored() });
+        emit({ type: 'minorPlanets', status: await mpNow() });
         return;
       case 'stop':
         started = false;
@@ -413,6 +461,9 @@ export function createDataService(opts: DataServiceOptions): DataService {
         return;
       case 'client':
         onClient(msg.msg);
+        return;
+      case 'visibility':
+        sync.setVisible(msg.visible === true);
         return;
       case 'rpc': {
         if (!RPC_METHODS.includes(msg.method)) {
@@ -448,6 +499,8 @@ export function createDataService(opts: DataServiceOptions): DataService {
       clearTimeout(healthTimer);
       mpCtl?.abort(new Error('stopped'));
       scheduler?.stop();
+      sync?.stop();
+      clearTimeout(mpExpiry);
       for (const [e, fn] of listeners) hub.off(e, fn as never);
       releaseTopics();
       channel?.close();
