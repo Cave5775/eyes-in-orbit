@@ -15,7 +15,7 @@
 
 import { createMemoryCache, type CachedAnswer, type RelayCache } from './cache';
 import { createGovernor, HOUR_MS, MAX_BACKOFF_MS, type SourceLimits } from './governor';
-import { celestrakShape, horizonsShape, ll2Shape, mastShape, mmgisShape, type Shape } from './shapes';
+import { celestrakShape, horizonsShape, mastShape, mmgisShape, type Shape } from './shapes';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -122,13 +122,8 @@ const celestrakValid = (b: Uint8Array): boolean => {
   while (j > i && b[j - 1] <= 32) j--;
   return j - i > 2 && b[i] === 0x5b /* [ */ && b[j - 1] === 0x5d /* ] */ && Array.isArray(jsonOf(b));
 };
-// Launch Library 2 list answers carry `results`; a throttled or failed call is {"detail": ...}
-const ll2Valid = (b: Uint8Array): boolean => {
-  const d = jsonOf(b);
-  return !!d && typeof d === 'object' && (Array.isArray(d.results) || typeof d.id === 'string');
-};
 
-// maxBytes is the largest answer expected: a Horizons table is about 0.1-0.3 MB, a waypoint file 0.7 MB, a launch list well under 1 MB, a CelesTrak group up to about 8 MB (`active`).
+// maxBytes is the largest answer expected: a Horizons table is about 0.1-0.3 MB, a waypoint file 0.7 MB, a CelesTrak group up to about 8 MB (`active`).
 // The cache policy of every source, in the allow-list entries (one table). The upstream budgets count our calls for all visitors together.
 // Default lifetime 1 h; an answer is kept 24 h as a fallback for an upstream that is down, over budget or backing us off.
 const HORIZONS: CachePolicy = {
@@ -147,10 +142,6 @@ const CELESTRAK: CachePolicy = {
   // (https://celestrak.org/usage-policy.php), so a shorter lifetime would make the relay itself trigger the block. ~12 groups per 2 h; 30 an hour leaves headroom for new groups
   source: 'celestrak', shape: celestrakShape, maxBytes: 16 * MB, ttlMs: 2 * HOUR_MS, keepMs: DAY_MS, budgetPerHour: 30, concurrency: 1, spacingMs: 2000, backoffFloorMs: HOUR_MS, valid: celestrakValid,
 };
-const LL2: CachePolicy = {
-  // the free tier allows 15 requests an hour per IP (https://thespacedevs.com/llapi); the engine needs 2 (upcoming, previous), 10 keeps 5 spare
-  source: 'll2', shape: ll2Shape, maxBytes: 2 * MB, ttlMs: HOUR_MS, keepMs: DAY_MS, budgetPerHour: 10, concurrency: 1, spacingMs: 2000, backoffFloorMs: 15 * MIN_MS, valid: ll2Valid,
-};
 
 // Exact scheme + host (no port), path prefix. POST only where the upstream needs it.
 export const ALLOW_LIST: readonly AllowEntry[] = [
@@ -163,8 +154,6 @@ export const ALLOW_LIST: readonly AllowEntry[] = [
   // for the same URL, so they go through the relay; the map tiles are images (CORS-clean in Edge, checked) and load directly
   { origin: 'https://mars.nasa.gov', pathPrefix: '/mmgis-maps/M20/Layers/json/', methods: ['GET', 'HEAD'], cache: MMGIS },
   { origin: 'https://mars.nasa.gov', pathPrefix: '/mmgis-maps/MSL/Layers/json/', methods: ['GET', 'HEAD'], cache: MMGIS },
-  // the launch lists (launchlibrary connector: /launches/upcoming/ and /launches/previous/). Without a token only; a token never reaches the relay
-  { origin: 'https://ll.thespacedevs.com', pathPrefix: '/2.3.0/launches/', methods: ['GET', 'HEAD'], cache: LL2 },
 ];
 
 const SPACETRACK_ORIGIN = 'https://www.space-track.org';

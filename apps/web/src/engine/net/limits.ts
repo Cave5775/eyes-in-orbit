@@ -59,8 +59,8 @@ export const LIMITS: Record<string, SourceLimit> = {
     label: 'Space-Track logout', policy: 'https://www.space-track.org/documentation',
     minSpacingMs: 1000, perHour: 8,
   },
-  // https://thespacedevs.com/llapi : 15 requests/h on the free tier, per IP: through the relay all visitors share one IP, so the relay makes at
-  // most 10 calls an hour for everybody (apps/relay) and the browser only asks the relay (cache). A call with the user's own token goes direct
+  // https://thespacedevs.com/llapi : 15 requests/h on the free tier, per IP. The browser calls it directly (CORS is open), so each visitor has their own
+  // allowance; the connector polls every 15 min, about 5 requests an hour
   ll2: {
     label: 'Launch Library 2', policy: 'https://thespacedevs.com/llapi',
     minSpacingMs: 1000, perHour: 7,

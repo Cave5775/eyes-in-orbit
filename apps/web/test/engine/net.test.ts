@@ -162,11 +162,10 @@ describe('the lock around the limiter state', () => {
 describe('upstream resolver', () => {
   it('defaults the rate-limited and no-CORS sources to the relay and every streaming or large-file source to direct', () => {
     const relay = { kind: 'relay', base: '/relay' };
-    const viaRelay = ['horizons', 'spacetrack:query', 'spacetrack:login', 'spacetrack:logout', 'discos', 'mast', 'mmgis', 'celestrak', 'll2'];
-    for (const s of viaRelay.filter((k) => k !== 'll2')) expect(resolveUpstream(s)).toEqual(relay);
-    expect(resolveUpstream('ll2')).toEqual({ ...relay, authDirect: true }); // direct only with the user's own token
+    const viaRelay = ['horizons', 'spacetrack:query', 'spacetrack:login', 'spacetrack:logout', 'discos', 'mast', 'mmgis', 'celestrak'];
+    for (const s of viaRelay) expect(resolveUpstream(s)).toEqual(relay);
     for (const s of Object.keys(LIMITS).filter((k) => !viaRelay.includes(k))) expect(resolveUpstream(s)).toEqual({ kind: 'direct' });
-    for (const s of ['dsn', 'wheretheiss', 'iss-live', 'snapi', 'wikimedia', 'wikimedia-upload', 'gibs', 'mmgis-tiles', 'mpcorb', 'mpcorb-head']) expect(resolveUpstream(s)).toEqual({ kind: 'direct' });
+    for (const s of ['ll2', 'dsn', 'wheretheiss', 'iss-live', 'snapi', 'wikimedia', 'wikimedia-upload', 'gibs', 'mmgis-tiles', 'mpcorb', 'mpcorb-head']) expect(resolveUpstream(s)).toEqual({ kind: 'direct' });
     expect(resolveUpstream('anything')).toEqual({ kind: 'direct' });
   });
 
@@ -174,8 +173,6 @@ describe('upstream resolver', () => {
     expect(defaultUpstreams({ relayBase: 'https://r.example/relay' }).horizons).toEqual({ kind: 'relay', base: 'https://r.example/relay' });
     expect(defaultUpstreams().celestrak).toEqual({ kind: 'relay', base: '/relay' });
     expect(defaultUpstreams({ celestrakDirect: true }).celestrak).toBeUndefined();
-    expect(defaultUpstreams({ ll2Base: 'https://ll.thespacedevs.com/2.3.0' }).ll2).toBeDefined();
-    expect(defaultUpstreams({ ll2Base: 'https://self-hosted.example/ll' }).ll2).toBeUndefined(); // the relay allow-lists the public LL2 only
   });
 
   it('maps a source to a relay or a static file, and rewrites the URL', () => {
@@ -198,18 +195,6 @@ describe('upstream resolver', () => {
     // a static answer is the app's own file: it is not counted, so it is never limited
     for (let i = 0; i < 3; i++) await guardedFetch(limiter, 'bundled', 'https://c.test/q', undefined, { mode: 'poll', fetch: fetchImpl, upstreams });
     expect(seen).toEqual(['https://a.test/x', 'https://relay.example/r?url=https%3A%2F%2Fb.test%2Fz', '/data/x.json', '/data/x.json', '/data/x.json']);
-  });
-
-  it('a request with the user\'s own Authorization header goes direct where the relay entry says authDirect, and only there', async () => {
-    const seen: string[] = [];
-    const fetchImpl = (async (u: string) => { seen.push(u); return ok(); }) as unknown as typeof fetch;
-    const upstreams = { ll2: { kind: 'relay', base: '/relay', authDirect: true }, horizons: { kind: 'relay', base: '/relay' } } as const;
-    const lim = () => new Limiter(new MemoryKv(), { limits: { ll2: table().src, horizons: table().src }, now: () => T0 });
-    const url = 'https://ll.thespacedevs.com/2.3.0/launches/upcoming/';
-    await guardedFetch(lim(), 'll2', url, { headers: { accept: 'application/json' } }, { mode: 'poll', fetch: fetchImpl, upstreams });
-    await guardedFetch(lim(), 'll2', url, { headers: { authorization: 'Token t' } }, { mode: 'poll', fetch: fetchImpl, upstreams });
-    await guardedFetch(lim(), 'horizons', 'https://ssd.jpl.nasa.gov/api/horizons.api', { headers: { authorization: 'x' } }, { mode: 'poll', fetch: fetchImpl, upstreams });
-    expect(seen).toEqual([`/relay?url=${encodeURIComponent(url)}`, url, '/relay?url=' + encodeURIComponent('https://ssd.jpl.nasa.gov/api/horizons.api')]);
   });
 
   it('setUpstreams replaces the process-wide table and returns the previous one', () => {

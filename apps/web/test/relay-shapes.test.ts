@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_BODY_LIST, WINDOW_YEARS, mastTargetOf } from '@eio/core';
-import { celestrakShape, horizonsShape, ll2Shape, mastShape, mmgisShape } from '../../relay/src/shapes';
+import { celestrakShape, horizonsShape, mastShape, mmgisShape } from '../../relay/src/shapes';
 import { CELESTRAK_GROUPS, HORIZONS_TARGETS, MAST_TARGETS, MAST_WINDOW_YEARS } from '../../relay/src/shapes-data';
 import { createRelay, matchAllowed } from '../../relay/src/handler';
 import { mastUrl } from '../src/engine/archive';
@@ -9,7 +9,6 @@ import { FETCH_ORDER, celestrakUrl } from '../src/engine/connectors/celestrak';
 import { activeTargets, horizonsSpecOf } from '../src/engine/connectors/dsn-targets';
 import { horizonsUrl } from '../src/engine/connectors/horizons';
 import { BODY_TARGETS, activeBodyTargets, bodyUrl } from '../src/engine/connectors/horizons-bodies';
-import { launchlibrary } from '../src/engine/connectors/launchlibrary';
 import { MMGIS_URL } from '../src/engine/connectors/surface-sites';
 import { Hub } from '../src/engine/hub';
 
@@ -25,23 +24,13 @@ const MOMENTS = ['2026-12-13T00:00:00Z', '2026-12-13T12:00:00Z', '2026-12-13T23:
 let SERVER_NOW = MOMENTS[0];
 
 /** every URL the connectors really build at `now` */
-async function realUrls(now: number): Promise<Record<string, string[]>> {
-  const ll2: string[] = [];
-  const ctx = {
-    config: engineConfig(), hub: new Hub(0), health: {}, log() {}, clock: {},
-    cachedFetch: async (_k: string, url: string) => {
-      ll2.push(url);
-      throw new Error('stop');
-    },
-  };
-  await expect(launchlibrary.run!(ctx as never)).rejects.toThrow();
+function realUrls(now: number): Record<string, string[]> {
   return {
     horizons: [
       ...activeTargets().map(([, t]) => horizonsUrl(t.horizons, now, horizonsSpecOf(t))),
       ...activeBodyTargets(now).map((t) => bodyUrl(t, now)),
     ],
     celestrak: FETCH_ORDER.map(celestrakUrl),
-    ll2,
     mmgis: Object.values(MMGIS_URL),
     mast: ['HST', 'JWST'].flatMap((c) => mastTargets.map((t) => mastUrl(c, t, now - WINDOW_YEARS * 365.25 * DAY))),
   };
@@ -51,8 +40,7 @@ describe('the relay accepts every request the app makes, at any time of the day'
   for (const at of MOMENTS) {
     it(`at ${new Date(at).toISOString()}`, async () => {
       SERVER_NOW = at;
-      const urls = await realUrls(at);
-      expect(urls.ll2).toHaveLength(2);
+      const urls = realUrls(at);
       expect(urls.horizons.length).toBeGreaterThan(70);
       for (const [source, list] of Object.entries(urls)) {
         for (const u of list) {
@@ -66,15 +54,15 @@ describe('the relay accepts every request the app makes, at any time of the day'
 
   it('also accepts a visitor whose clock is a day off (the minutes around midnight)', async () => {
     SERVER_NOW = MOMENTS[2];
-    for (const shift of [-DAY, DAY]) for (const u of (await realUrls(MOMENTS[2] + shift)).horizons) expect(shapeOf(u), u).toBeTruthy();
-    for (const shift of [-2 * DAY, 2 * DAY]) for (const u of (await realUrls(MOMENTS[2] + shift)).horizons.slice(0, 5)) expect(shapeOf(u), u).toBeNull();
+    for (const shift of [-DAY, DAY]) for (const u of realUrls(MOMENTS[2] + shift).horizons) expect(shapeOf(u), u).toBeTruthy();
+    for (const shift of [-2 * DAY, 2 * DAY]) for (const u of realUrls(MOMENTS[2] + shift).horizons.slice(0, 5)) expect(shapeOf(u), u).toBeNull();
   });
 
   it('through the whole relay: every one of those URLs is answered 200 (a fake upstream), none is refused', async () => {
     const at = MOMENTS[1];
-    const urls = await realUrls(at);
+    const urls = realUrls(at);
     const bodies: Record<string, string> = {
-      horizons: JSON.stringify({ result: '$$SOE\n1\n$$EOE' }), celestrak: '[{"a":1}]', ll2: '{"results":[{"id":"x"}]}',
+      horizons: JSON.stringify({ result: '$$SOE\n1\n$$EOE' }), celestrak: '[{"a":1}]',
       mmgis: '{"type":"FeatureCollection","features":[]}', mast: '{"status":"COMPLETE","data":[]}',
     };
     let t = at;
@@ -142,16 +130,6 @@ describe('made-up requests are refused', () => {
       'https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=json', 'https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&GROUP=active&FORMAT=json',
     ]) expect(celestrakShape(new URL(bad), 0), bad).toBeNull();
     expect(celestrakShape(new URL(celestrakUrl('stations')), 0)).toBe('celestrak stations');
-  });
-
-  it('Launch Library 2: only the two list calls with their fixed parameters', () => {
-    const up = 'https://ll.thespacedevs.com/2.3.0/launches/upcoming/?limit=15&mode=detailed&ordering=net';
-    expect(ll2Shape(new URL(up), 0)).toBeTruthy();
-    expect(ll2Shape(new URL('https://ll.thespacedevs.com/2.3.0/launches/upcoming/?ordering=net&mode=detailed&limit=15'), 0)).toBeTruthy();
-    for (const bad of [
-      up.replace('limit=15', 'limit=16'), up.replace('detailed', 'list'), `${up}&search=x`, up.replace('upcoming/', 'upcoming/1/'),
-      'https://ll.thespacedevs.com/2.3.0/launches/?limit=15&mode=detailed&ordering=net', 'https://ll.thespacedevs.com/2.3.0/launches/previous/?limit=10&mode=detailed&ordering=net',
-    ]) expect(ll2Shape(new URL(bad), 0), bad).toBeNull();
   });
 
   it('MMGIS: only the two files, no query', () => {

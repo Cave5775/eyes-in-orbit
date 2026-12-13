@@ -1,5 +1,5 @@
 import { Limiter, type AcquireResult, type LimitMode } from './limiter';
-import { applyUpstream, resolveUpstream, type Upstream, type UpstreamTable } from './upstream';
+import { applyUpstream, resolveUpstream, type UpstreamTable } from './upstream';
 
 /**
  * The single choke point for outgoing network traffic of the engine: `guardedFetch` for HTTP and `guardedWebSocket` for the ISS
@@ -41,9 +41,7 @@ const defaultOnline = (): boolean => typeof navigator === 'undefined' || navigat
 export async function guardedFetch(
   limiter: Limiter, source: string, url: string, init: RequestInit | undefined, opts: GuardOptions,
 ): Promise<GuardedResult> {
-  let upstream: Upstream = resolveUpstream(source, opts.upstreams);
-  // a user's own token is for its service only: the relay must not see it or share an answer made with it
-  if (upstream.kind === 'relay' && upstream.authDirect && new Headers(init?.headers).has('authorization')) upstream = { kind: 'direct' };
+  const upstream = resolveUpstream(source, opts.upstreams);
   const doFetch = opts.fetch ?? fetch;
   const target = applyUpstream(upstream, url, opts.appBase);
   // the engine keeps its own store: a relay answer (with its Age) must not also sit in the browser's HTTP cache

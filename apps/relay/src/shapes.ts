@@ -61,19 +61,6 @@ export const celestrakShape: Shape = (url) => {
   return p && p.FORMAT === 'json' && CELESTRAK_GROUPS.includes(p.GROUP) ? `celestrak ${p.GROUP}` : null;
 };
 
-const LL2_LISTS: Record<string, string> = {
-  '/2.3.0/launches/upcoming/': 'limit=15&mode=detailed&ordering=net',
-  '/2.3.0/launches/previous/': 'limit=10&mode=detailed&ordering=-net',
-};
-/** Launch Library 2: the two list calls of the launchlibrary connector, with their fixed parameters */
-export const ll2Shape: Shape = (url) => {
-  const want = LL2_LISTS[url.pathname];
-  if (!want) return null;
-  const fixed = Object.fromEntries(new URLSearchParams(want));
-  const p = exactParams(url, Object.keys(fixed));
-  return p && Object.entries(fixed).every(([k, v]) => p[k] === v) ? `ll2 ${url.pathname}` : null;
-};
-
 const MMGIS_FILES = new Set(['/mmgis-maps/M20/Layers/json/M20_waypoints.json', '/mmgis-maps/MSL/Layers/json/MSL_waypoints.json']);
 /** MMGIS: the two waypoint files, no query */
 export const mmgisShape: Shape = (url) => (MMGIS_FILES.has(url.pathname) && url.search === '' ? `mmgis ${url.pathname}` : null);

@@ -97,7 +97,7 @@ const int = (v: unknown, fallback?: number): number | undefined => {
 export function createDataService(opts: DataServiceOptions): DataService {
   const withLock = opts.withLock ?? webLocks();
   const config = engineConfig(opts.config);
-  const prevUpstreams = setUpstreams(defaultUpstreams({ relayBase: config.relayBase, celestrakDirect: config.celestrakDirect, ll2Base: config.ll2Base }));
+  const prevUpstreams = setUpstreams(defaultUpstreams({ relayBase: config.relayBase, celestrakDirect: config.celestrakDirect }));
   const prevBase = opts.appBase !== undefined ? setAppBase(opts.appBase) : undefined;
 
   const hub = new Hub();

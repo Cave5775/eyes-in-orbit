@@ -45,9 +45,8 @@ const HZ_OK = JSON.stringify({ result: 'header\n$$SOE\n2461000.5, A.D. 2026-Dec-
 const hzOk = () => new Response(HZ_OK, { status: 200, headers: { 'content-type': 'application/json' } });
 const group = (g: string) => `https://celestrak.org/NORAD/elements/gp.php?GROUP=${g}&FORMAT=json`;
 const CT = group('stations');
-const LL2_UP = 'https://ll.thespacedevs.com/2.3.0/launches/upcoming/?limit=15&mode=detailed&ordering=net';
-const LL2_PREV = 'https://ll.thespacedevs.com/2.3.0/launches/previous/?limit=10&mode=detailed&ordering=-net';
-const LL2_OK = JSON.stringify({ count: 1, results: [{ id: 'a' }] });
+const WAYPOINTS = 'https://mars.nasa.gov/mmgis-maps/M20/Layers/json/M20_waypoints.json';
+const WAYPOINTS_OK = '{"type":"FeatureCollection","features":[]}';
 const json = (body: string, init: ResponseInit = {}) => new Response(body, { status: 200, headers: { 'content-type': 'application/json' }, ...init });
 const deferred = () => {
   let resolve!: (r: Response) => void;
@@ -94,35 +93,30 @@ describe('relay cache: lifetime', () => {
     expect(m.calls).toHaveLength(2);
   });
 
-  it('keeps CelesTrak for 2 h (its own rule), Launch Library 2 for 1 h', async () => {
-    const { relay, calls, clock } = setup((url) => (url.includes('celestrak') ? json('[{"OBJECT_NAME":"ISS"}]') : json(LL2_OK)));
+  it('keeps CelesTrak for 2 h (its own rule), the others for 1 h', async () => {
+    const { relay, calls, clock } = setup((url) => (url.includes('celestrak') ? json('[{"OBJECT_NAME":"ISS"}]') : json(WAYPOINTS_OK)));
     await relay(get(CT));
-    await relay(get(LL2_UP));
+    await relay(get(WAYPOINTS));
     clock.t += 90 * 60_000;
     expect((await relay(get(CT))).headers.get('cache-control')).toBe('public, max-age=1800');
-    await relay(get(LL2_UP));
-    expect(calls.map((c) => new URL(c.url).hostname)).toEqual(['celestrak.org', 'll.thespacedevs.com', 'll.thespacedevs.com']);
+    await relay(get(WAYPOINTS));
+    expect(calls.map((c) => new URL(c.url).hostname)).toEqual(['celestrak.org', 'mars.nasa.gov', 'mars.nasa.gov']);
     clock.t += 31 * 60_000;
     await relay(get(CT));
     expect(calls).toHaveLength(4);
   });
 
-  it('allow-lists Launch Library 2 for the launch lists only, GET and HEAD', () => {
-    expect(matchAllowed(LL2_UP, 'GET')).not.toBeNull();
-    expect(matchAllowed(LL2_PREV, 'HEAD')).not.toBeNull();
-    expect(matchAllowed(LL2_UP, 'POST')).toBeNull();
+  it('has no POST for the cached sources, and no Launch Library 2 (the browser calls it directly)', () => {
     expect(matchAllowed(hz(0), 'POST')).toBeNull(); // the app only reads Horizons and MAST: no POST for the cached sources
     expect(matchAllowed(mast('MARS'), 'POST')).toBeNull();
-    expect(matchAllowed('https://ll.thespacedevs.com/2.3.0/astronauts/', 'GET')).toBeNull();
-    expect(matchAllowed('https://ll.thespacedevs.com/', 'GET')).toBeNull();
+    expect(matchAllowed('https://ll.thespacedevs.com/2.3.0/launches/upcoming/?limit=15&mode=detailed&ordering=net', 'GET')).toBeNull();
   });
 
   it('holds the whole cache policy in the allow-list entries', () => {
     const bySource = new Map(ALLOW_LIST.filter((e) => e.cache).map((e) => [e.cache!.source, e.cache!]));
-    expect([...bySource.keys()].sort()).toEqual(['celestrak', 'horizons', 'll2', 'mast', 'mmgis']);
+    expect([...bySource.keys()].sort()).toEqual(['celestrak', 'horizons', 'mast', 'mmgis']);
     expect(bySource.get('celestrak')!.ttlMs).toBe(2 * HOUR);
     for (const [s, p] of bySource) if (s !== 'celestrak') expect(p.ttlMs).toBe(HOUR);
-    expect(bySource.get('ll2')!.budgetPerHour).toBeLessThan(15);
     const hzp = bySource.get('horizons')!;
     expect(hzp.budgetPerHour - Math.ceil(hzp.budgetPerHour / 4)).toBeGreaterThanOrEqual(80); // a full set of new targets fits beside the reserve
     expect([...bySource.values()].every((p) => typeof p.shape === 'function' && p.maxBytes > 0)).toBe(true);
@@ -329,11 +323,11 @@ describe('relay cache: upstream trouble', () => {
   });
 
   it('uses the source floor when Retry-After is shorter, and does not back off other sources', async () => {
-    const { relay, calls } = setup((url) => (url.includes('horizons') ? new Response('x', { status: 503, headers: { 'retry-after': '5' } }) : json(LL2_OK)));
+    const { relay, calls } = setup((url) => (url.includes('horizons') ? new Response('x', { status: 503, headers: { 'retry-after': '5' } }) : json(WAYPOINTS_OK)));
     const r = await relay(get(hz(1)));
     expect(r.headers.get('retry-after')).toBe(String(15 * 60));
     expect((await relay(get(hz(2)))).status).toBe(503);
-    expect((await relay(get(LL2_UP))).status).toBe(200);
+    expect((await relay(get(WAYPOINTS))).status).toBe(200);
     expect(calls).toHaveLength(2);
   });
 
@@ -418,9 +412,9 @@ describe('relay cache: what the upstream sees and says', () => {
 
 describe('relay cache: credentials are never cached or shared', () => {
   it('refuses an Authorization header on a cached source without calling the upstream or touching the cache', async () => {
-    const { relay, calls } = setup(() => json(LL2_OK));
-    await relay(get(LL2_UP));
-    const res = await relay(get(LL2_UP, { headers: { authorization: 'Token secret' } }));
+    const { relay, calls } = setup(() => json(WAYPOINTS_OK));
+    await relay(get(WAYPOINTS));
+    const res = await relay(get(WAYPOINTS, { headers: { authorization: 'Token secret' } }));
     expect(res.status).toBe(400);
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(await res.text()).not.toContain('secret');
