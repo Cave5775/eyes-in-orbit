@@ -386,8 +386,9 @@ export function createDataService(opts: DataServiceOptions): DataService {
     }, opts.tabs === undefined ? browserTabs() : opts.tabs);
     const role = await sync.start();
     scheduler = new Scheduler({
-      hub, config, store: kv, http, hydrate: { http: hydrateHttp, store: roStore }, follower: role === 'follower', onRan: sync.announceRan,
+      hub, config, store: kv, http, hydrate: { http: hydrateHttp, store: roStore }, follower: role === 'follower', onRan: (id) => sync.announceRan(id, !watched?.writeError),
     }, connectors.filter((c) => !off.has(c.id)), opts.jitterMs);
+    sync.bind(scheduler); // the role as it is now, also when the lock came before the scheduler existed
     mp = await mpStored();
 
     listen('entities.changed', (e: { ids: string[]; at: number }) => emitIf({ type: 'entities.changed', ids: e.ids, at: e.at }));
@@ -406,7 +407,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
     });
 
     await scheduler.start();
-    sync.attach(scheduler);
+    sync.attach();
   };
 
   const ready = init();
@@ -460,6 +461,9 @@ export function createDataService(opts: DataServiceOptions): DataService {
         return;
       case 'client':
         onClient(msg.msg);
+        return;
+      case 'visibility':
+        sync.setVisible(msg.visible === true);
         return;
       case 'rpc': {
         if (!RPC_METHODS.includes(msg.method)) {

@@ -27,7 +27,9 @@ export type ToWorker =
   | { kind: 'start' }
   /** the consumer is gone: its topics are released */
   | { kind: 'stop' }
-  | { kind: 'client'; msg: ClientMessage };
+  | { kind: 'client'; msg: ClientMessage }
+  /** whether the page is visible (a visible follower takes the lead from a leader that went silent, see engine/leader.ts) */
+  | { kind: 'visibility'; visible: boolean };
 
 export interface RpcError {
   message: string;

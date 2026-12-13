@@ -8,7 +8,13 @@ import { dsn } from '../../src/engine/connectors/dsn';
 import { issRest } from '../../src/engine/connectors/iss-rest';
 import { createSpacetrack } from '../../src/engine/connectors/spacetrack';
 import { CONNECTOR_SYNC, FORWARDED_EVENTS, mergeHealth } from '../../src/engine/follow';
-import { LEADER_LOCK, PEER_TTL_MS, PROTOCOL, TABS_CHANNEL, parseWire } from '../../src/engine/leader';
+import { LEADER_LOCK, Leadership, PEER_TTL_MS, PROTOCOL, TABS_CHANNEL, parseWire } from '../../src/engine/leader';
+import { engineConfig as cfg } from '../../src/engine/config';
+import { Http } from '../../src/engine/http';
+import { Hub } from '../../src/engine/hub';
+import { Scheduler, type Connector } from '../../src/engine/scheduler';
+import { systemClock } from '../../src/engine/clock';
+import { readOnlyKv } from '../../src/engine/store';
 import { Credentials } from '../../src/engine/credentials';
 import { Limiter } from '../../src/engine/net/limiter';
 import { inProcessLock } from '../../src/engine/net/lock';
@@ -387,5 +393,214 @@ describe('messages from another version', () => {
     await advance(20_000);
     expect(a.calls('wheretheiss')).toBe(0); // its topic was not counted
     expect((await b.rpc('iss')).fix).toBeUndefined();
+  });
+});
+
+describe('promotion while the engine starts', () => {
+  it('a tab that gets the lock at any moment of its start ends up polling', async () => {
+    for (const k of [0, 1, 2, 3, 4, 6, 9, 14, 20, 30, 45, 70, 110, 170]) {
+      const world = newWorld();
+      const [a] = await open(world, ['A'], { connectors: [dsn] });
+      const b = openTab(world, 'B', { connectors: [dsn] });
+      for (let i = 0; i < k; i++) await Promise.resolve();
+      await a.service.stop(); // the old worker of a reload lets go while B is still building its engine
+      await b.service.ready;
+      b.send({ kind: 'start' });
+      await advance(15_000);
+      expect(world.locks.holder(LEADER_LOCK), `k=${k}`).toBe('B');
+      expect(b.calls('dsn'), `k=${k}`).toBeGreaterThan(0);
+      await b.service.stop();
+    }
+  });
+
+  it('timers armed by a promotion during the cache pass do not run before the pass ends', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let polls = 0;
+    const slow: Connector = { id: 'snapi', intervalMs: 1000, async run(ctx) { if (ctx.http.cacheOnly) await gate; else polls++; } };
+    const world = newWorld();
+    const [a] = await open(world, ['A'], { connectors: [] });
+    const b = openTab(world, 'B', { connectors: [slow] });
+    await advance(100); // B is a follower, stuck in its cache pass
+    await a.service.stop();
+    await advance(5000);
+    expect(world.locks.holder(LEADER_LOCK)).toBe('B');
+    expect(polls).toBe(0);
+    release();
+    await advance(3000);
+    expect(polls).toBeGreaterThan(0);
+    await b.service.stop();
+  });
+});
+
+describe('a leader that went silent', () => {
+  const visible = (t: Tab, v = true) => t.send({ kind: 'visibility', visible: v });
+
+  it('a visible follower takes the lock; the old leader demotes at once and does not poll again', async () => {
+    const world = newWorld();
+    const [a, b] = await open(world, ['A', 'B'], { connectors: [dsn, issRest] });
+    sub(b, 'iss');
+    visible(b);
+    await advance(10_000);
+    world.bus.muted.add('A'); // frozen: no beats, no answers, the lock stays
+    await advance(40_000);
+    expect(world.locks.holder(LEADER_LOCK)).toBe('B');
+    const pollsA = [a.calls('dsn'), a.calls('wheretheiss')];
+    const pollsB = b.calls('dsn');
+    world.bus.muted.delete('A'); // it wakes up
+    await advance(60_000);
+    expect([a.calls('dsn'), a.calls('wheretheiss')]).toEqual(pollsA);
+    expect(b.calls('dsn')).toBeGreaterThan(pollsB + 8);
+    expect(world.locks.holder(LEADER_LOCK)).toBe('B');
+    // the demoted tab waits in line again and leads when B goes
+    await b.service.stop();
+    await advance(10_000);
+    expect(world.locks.holder(LEADER_LOCK)).toBe('A');
+    expect(a.calls('dsn')).toBeGreaterThan(pollsA[0]);
+  });
+
+  it('a hidden follower does not steal', async () => {
+    const world = newWorld();
+    const [, b] = await open(world, ['A', 'B'], { connectors: [dsn] });
+    visible(b, false);
+    world.bus.muted.add('A');
+    await advance(120_000);
+    expect(world.locks.holder(LEADER_LOCK)).toBe('A');
+    expect(b.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('a leader that answers is not robbed', async () => {
+    const world = newWorld();
+    const [, b] = await open(world, ['A', 'B'], { connectors: [dsn] });
+    visible(b);
+    await advance(180_000);
+    expect(world.locks.holder(LEADER_LOCK)).toBe('A');
+    expect(b.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('a tab that just woke up gives the leader time to answer before it steals', async () => {
+    const world = newWorld();
+    const [, b] = await open(world, ['A', 'B'], { connectors: [dsn] });
+    visible(b);
+    await advance(2000);
+    world.bus.muted.add('A');
+    await advance(12_000);
+    vi.setSystemTime(Date.now() + 300_000); // this worker was suspended for five minutes: timers did not run
+    await advance(6000);
+    expect(world.locks.holder(LEADER_LOCK)).toBe('A');
+    await advance(40_000); // and the leader stays silent
+    expect(world.locks.holder(LEADER_LOCK)).toBe('B');
+  });
+
+  it('two visible followers do not steal from each other', async () => {
+    const world = newWorld();
+    const [a, b, c] = await open(world, ['A', 'B', 'C'], { connectors: [dsn] });
+    visible(b); visible(c);
+    world.bus.muted.add('A');
+    const holders: (string | undefined)[] = [];
+    for (let i = 0; i < 240; i++) { await advance(1000); const h = world.locks.holder(LEADER_LOCK); if (holders.at(-1) !== h) holders.push(h); }
+    expect(holders.length).toBe(2); // A, then exactly one of B and C, for good
+    const winner = holders[1] === 'B' ? b : c, loser = winner === b ? c : b;
+    expect(loser.fetchMock).not.toHaveBeenCalled();
+    expect(winner.calls('dsn')).toBeGreaterThan(20);
+    void a;
+  });
+});
+
+describe('a leader whose store writes fail', () => {
+  it('tells the followers the data could not be shared and their health says it may be older', async () => {
+    class Flaky extends MemoryKv {
+      fail = false;
+      override async put(...args: Parameters<MemoryKv['put']>): Promise<void> { if (this.fail) throw new DOMException('full', 'QuotaExceededError'); return super.put(...args); }
+    }
+    const kv = new Flaky();
+    const world = newWorld(kv);
+    const answer = () => new Response(readFileSync(new URL('../fixtures/celestrak-stations.json', import.meta.url), 'utf8'), { status: 200 });
+    const [a, b] = await open(world, ['A', 'B'], { answer, connectors: [createCelestrak()] });
+    kv.fail = true;
+    await advance(90_000);
+    expect(a.calls('celestrak')).toBeGreaterThan(0);
+    const h = (await b.rpc('health')).connectors.find((c: any) => c.id === 'celestrak');
+    expect(h.note).toMatch(/could not store this data/);
+    expect(h.fromCache).toBe(true);
+    expect(b.fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('messages in the wrong shape', () => {
+  it('parseWire rejects a message with a bad element anywhere', () => {
+    const ok = { v: PROTOCOL, from: 'x' };
+    expect(parseWire({ ...ok, t: 'snapshot', to: 'me', events: [null], health: [] }, 'me')).toBeUndefined();
+    expect(parseWire({ ...ok, t: 'snapshot', to: 'me', events: [], health: [null] }, 'me')).toBeUndefined();
+    expect(parseWire({ ...ok, t: 'health', health: [{ id: 'a' }] }, 'me')).toBeUndefined();
+    expect(parseWire({ ...ok, t: 'event', ev: { type: 'iss.telemetry', points: [null] } }, 'me')).toBeUndefined();
+    expect(parseWire({ ...ok, t: 'event', ev: { type: 'dsn', snapshot: { links: [null] } } }, 'me')).toBeUndefined();
+    expect(parseWire({ ...ok, t: 'ran', ids: ['a', 3] }, 'me')).toBeUndefined();
+    expect(parseWire({ ...ok, t: 'ran', ids: ['a'], ok: 'no' }, 'me')).toBeUndefined();
+    expect(parseWire({ ...ok, t: 'ran', ids: ['a'], ok: false }, 'me')).toMatchObject({ ok: false });
+    expect(parseWire({ ...ok, t: 'mp', status: null }, 'me')).toBeUndefined();
+  });
+
+  it('a bad message is dropped and the tab goes on', async () => {
+    const world = newWorld();
+    const [, b] = await open(world, ['A', 'B'], { connectors: [dsn] });
+    const ch = world.bus.stranger(TABS_CHANNEL);
+    ch.postMessage({ v: PROTOCOL, from: 'A', t: 'snapshot', to: 'B', events: [null], health: [null] });
+    ch.postMessage({ v: PROTOCOL, from: 'A', t: 'event', ev: { type: 'iss.telemetry', points: [null] } });
+    await advance(20_000);
+    expect((await b.rpc('dsn')).links.length).toBeGreaterThan(0);
+  });
+});
+
+describe('leadership edge cases', () => {
+  it('stop() before the lock callback runs does not leave the lock held', async () => {
+    let cb!: (lock: unknown) => unknown;
+    const locks = { request: (_n: string, _o: unknown, f: (lock: unknown) => unknown) => new Promise((res) => { cb = (l) => Promise.resolve(f(l)).then(res); }) };
+    const lead = new Leadership({
+      tabId: 'T', locks: locks as never, channel: () => ({ postMessage() {}, close() {}, onmessage: null }), clock: systemClock,
+      handlers: { onPromoted() {}, onPeerTopics() {}, onRan() {}, onEvent() {}, onHealth() {}, onSnapshot() {}, onMp() {}, onLeaderSilent() {}, onDemoted() {}, snapshot: () => ({ events: [], health: [] }) },
+    });
+    const started = lead.start();
+    lead.stop();
+    let settled = false;
+    const granted = (cb({ name: 'x' }) as Promise<unknown>).then(() => { settled = true; });
+    await granted;
+    expect(settled).toBe(true); // the callback returned: the lock is released
+    await started;
+  });
+});
+
+describe('rehydrate passes', () => {
+  it('run one at a time per connector, and announcements that arrive meanwhile cause exactly one more pass', async () => {
+    const kv = new MemoryKv();
+    let active = 0, maxActive = 0, runs = 0;
+    let release!: () => void;
+    let gate = new Promise<void>((r) => (release = r));
+    const conn: Connector = { id: 'snapi', intervalMs: 1000, async run() { active++; maxActive = Math.max(maxActive, active); runs++; await gate; active--; } };
+    const ro = readOnlyKv(kv);
+    const http = new Http(kv, { fetch: vi.fn<typeof fetch>(), limiter: new Limiter(kv, { limits: {} }) });
+    const hydrate = { http: new Http(ro, { cacheOnly: true, fetch: vi.fn<typeof fetch>(), limiter: new Limiter(ro, { limits: {} }) }), store: ro };
+    const sch = new Scheduler({ hub: new Hub(0), config: cfg(), store: kv, http, hydrate, follower: true }, [conn], 0);
+    const first = sch.rehydrate(['snapi']);
+    await advance(10);
+    const more = [sch.rehydrate(['snapi']), sch.rehydrate(['snapi']), sch.rehydrate(['snapi'])];
+    release();
+    gate = Promise.resolve();
+    await Promise.all([first, ...more]);
+    expect(maxActive).toBe(1);
+    expect(runs).toBe(2);
+    sch.stop();
+  });
+});
+
+describe('minor-planet cancel', () => {
+  it("in a tab that did not start the download does not stop the other tab's download", async () => {
+    const world = newWorld();
+    const [, b] = await open(world, ['A', 'B'], {});
+    world.bus.stranger(TABS_CHANNEL).postMessage({ v: PROTOCOL, from: 'A', t: 'mp', status: { state: 'downloading', phase: 'downloading' } });
+    await advance(50);
+    await b.rpc('minorPlanetsCancel');
+    expect((await b.rpc('minorPlanetsStatus')).state).toBe('downloading'); // still A's download, as far as this tab can tell
+    expect(world.bus.log.some((m) => m.from === 'B' && m.data.t === 'mp' && m.data.status.state !== 'downloading')).toBe(false);
   });
 });

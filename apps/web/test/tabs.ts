@@ -14,6 +14,8 @@ export const ISS_JSON = JSON.stringify({ timestamp: 1_800_000_000, latitude: 10,
 /** The Web Locks semantics the engine relies on: exclusive, FIFO queue, `ifAvailable`, `signal`, released when the callback settles. A tab's locks go with `kill`. */
 export class FakeLocks {
   private held = new Map<string, string>();
+  private tokens = new Map<string, object>();
+  private losers = new Map<object, () => void>();
   private queue = new Map<string, { tab: string; grant: () => void; reject: (e: unknown) => void }[]>();
   private releasers = new Map<string, (() => void)[]>();
 
@@ -21,17 +23,31 @@ export class FakeLocks {
     return {
       request: (name, opts, cb) => new Promise((resolve, reject) => {
         const grant = () => {
+          const token = {};
           this.held.set(name, tab);
+          this.tokens.set(name, token);
           let done = false;
           const release = () => {
             if (done) return;
             done = true;
-            if (this.held.get(name) === tab) this.held.delete(name);
-            this.next(name);
+            if (this.tokens.get(name) === token) {
+              this.tokens.delete(name);
+              this.held.delete(name);
+              this.next(name);
+            }
           };
+          // taken by `steal`: the holder's request rejects with AbortError and its section no longer holds anything
+          this.losers.set(token, () => { if (done) return; done = true; reject(new DOMException('stolen', 'AbortError')); });
           this.releasers.set(tab, [...(this.releasers.get(tab) ?? []), release]);
           Promise.resolve(cb({ name })).then((v) => { release(); resolve(v); }, (e) => { release(); reject(e); });
         };
+        if (opts.steal) {
+          const tok = this.tokens.get(name);
+          this.tokens.delete(name);
+          this.held.delete(name);
+          if (tok) this.losers.get(tok)?.();
+          return grant();
+        }
         if (!this.held.has(name)) return grant();
         if (opts.ifAvailable) return void Promise.resolve(cb(null)).then(resolve, reject);
         const entry = { tab, grant, reject };
@@ -102,7 +118,7 @@ export interface World {
   withLock: ReturnType<typeof inProcessLock>;
 }
 
-export const newWorld = (): World => ({ kv: new MemoryKv(), locks: new FakeLocks(), bus: new FakeBus(), withLock: inProcessLock() });
+export const newWorld = (kv: MemoryKv = new MemoryKv()): World => ({ kv, locks: new FakeLocks(), bus: new FakeBus(), withLock: inProcessLock() });
 
 export interface Tab {
   id: string;

@@ -47,7 +47,10 @@ export class TabSync {
   readonly active: boolean;
   private lead?: Leadership;
   private scheduler?: Scheduler;
-  private pendingRan = new Set<string>();
+  private pendingRan = new Map<string, boolean>();
+  /** connectors whose last run the leader could not write to the store: the data here may be older */
+  private unshared = new Set<string>();
+  private began = false;
   private leaderHealth?: ConnectorHealth[];
   private lastHealth: ConnectorHealth[] = [];
   private silent = false;
@@ -70,6 +73,7 @@ export class TabSync {
         onPromoted: () => {
           this.role = 'leader';
           this.leaderHealth = undefined;
+          this.unshared.clear();
           this.scheduler?.promote();
           this.deps.onHealth();
         },
@@ -78,9 +82,15 @@ export class TabSync {
           for (const t of added) hub.subscribe(t);
           for (const t of removed) hub.unsubscribe(t);
         },
-        onRan: (ids) => {
-          if (!this.scheduler) ids.forEach((i) => this.pendingRan.add(i));
-          else this.reread(ids);
+        onRan: (ids, ok) => {
+          if (!this.scheduler || !this.began) ids.forEach((i) => this.pendingRan.set(i, ok));
+          else this.reread(ids, ok);
+        },
+        onDemoted: () => {
+          this.role = 'follower';
+          this.leaderHealth = undefined;
+          this.scheduler?.demote();
+          this.deps.onHealth();
         },
         onEvent: (ev) => this.apply([ev]),
         onHealth: (health) => {
@@ -112,19 +122,33 @@ export class TabSync {
     };
     hub.on('health', onHealth);
     this.offHub.push(() => hub.off('health', onHealth));
-    this.role = await lead.start();
+    await lead.start();
+    this.role = lead.role; // the lock may have been granted to this tab while start() was still resolving
     if (lead.solo) this.disable();
     return this.role;
   }
 
-  /** The scheduler exists now: announcements that arrived while the engine was starting are read. */
-  attach(scheduler: Scheduler): void {
+  /**
+   * The scheduler is built (call this right after constructing it, before it starts): the tab's role as it is now is applied, whether
+   * the lock arrived before the scheduler existed, while it starts or while it reads the cache.
+   */
+  bind(scheduler: Scheduler): void {
     this.scheduler = scheduler;
+    if (this.role === 'leader') scheduler.promote();
+  }
+
+  /** The scheduler has started: announcements that arrived while the engine was starting are read. */
+  attach(): void {
+    this.began = true;
     if (this.pendingRan.size) {
-      const ids = [...this.pendingRan];
+      const pending = [...this.pendingRan];
       this.pendingRan.clear();
-      this.reread(ids);
+      for (const ok of [true, false]) {
+        const ids = pending.filter(([, o]) => o === ok).map(([i]) => i);
+        if (ids.length) this.reread(ids, ok);
+      }
     }
+    if (this.role === 'leader') this.scheduler?.promote(); // a lock that came during the start
   }
 
   private disable(): void {
@@ -134,7 +158,12 @@ export class TabSync {
     this.role = 'leader';
   }
 
-  private reread(ids: string[]): void {
+  private reread(ids: string[], ok: boolean): void {
+    for (const id of ids) {
+      if (ok) this.unshared.delete(id);
+      else this.unshared.add(id);
+    }
+    this.deps.onHealth();
     const cached = ids.filter((id) => CONNECTOR_SYNC[id]?.kind === 'cache');
     if (cached.length) void this.scheduler?.rehydrate(cached).catch(() => undefined);
     if (ids.some((id) => CONNECTOR_SYNC[id]?.kind === 'store')) this.deps.onStoreChanged();
@@ -155,10 +184,15 @@ export class TabSync {
   }
 
   /** the scheduler's `onRan`: the leader tells the followers which cached connector has new data in the store */
-  announceRan = (id: string): void => {
+  announceRan = (id: string, ok = true): void => {
     const kind = CONNECTOR_SYNC[id]?.kind;
-    if (this.role === 'leader' && this.lead?.hasPeers && (kind === 'cache' || kind === 'store')) this.lead.send({ t: 'ran', ids: [id] });
+    if (this.role === 'leader' && this.lead?.hasPeers && (kind === 'cache' || kind === 'store')) this.lead.send({ t: 'ran', ids: [id], ok });
   };
+
+  /** whether this tab's page is visible: only a visible follower takes the lock from a silent leader */
+  setVisible(visible: boolean): void {
+    this.lead?.setVisible(visible);
+  }
 
   /** this tab's page subscribed to or left these topics */
   setTopics(topics: Iterable<string>): void {
@@ -173,7 +207,11 @@ export class TabSync {
   /** the records a follower shows: the leader's for the connectors that poll */
   health(own: ConnectorHealth[]): ConnectorHealth[] {
     if (!this.active || this.role === 'leader') return own;
-    return mergeHealth(own, this.leaderHealth, this.silent ? this.lead?.leaderAgeMs : undefined);
+    const merged = mergeHealth(own, this.leaderHealth, this.silent ? this.lead?.leaderAgeMs : undefined);
+    if (!this.unshared.size) return merged;
+    return merged.map((h) => (this.unshared.has(h.id)
+      ? { ...h, fromCache: true, note: `the leader tab could not store this data, so this tab shows what the store held before and it may be older${h.note ? `; ${h.note}` : ''}` }
+      : h));
   }
 
   stop(): void {

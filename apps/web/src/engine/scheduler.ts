@@ -86,6 +86,11 @@ export class Scheduler {
   private clock: Clock;
   /** false in a follower tab: connectors that read the network do not run, they are re-read from the cache (`rehydrate`) */
   private leading: boolean;
+  /** the startup pass (connector starts and the cache pass) is over and the timers were armed */
+  private began = false;
+  /** counts demotions: a run that began before one must not schedule or announce afterwards */
+  private epoch = 0;
+  private rehydrating = new Map<string, { again: boolean }>();
 
   constructor(
     private deps: {
@@ -153,6 +158,8 @@ export class Scheduler {
     }
     // everything the cache holds is in the hub before the first request goes out (and before any run could replace it with newer data)
     if (this.deps.hydrate) await this.hydrate(runnable);
+    // a promotion that came during this pass only set the flag: the timers are armed now, never before the pass ended
+    this.began = true;
     for (const slot of runnable) this.schedule(slot, (slot.connector.startDelayMs ?? 0) + this.clock.random() * this.jitterMs);
     this.healthTimer = this.clock.setInterval(() => void this.emitHealth(), 30_000);
   }
@@ -205,6 +212,7 @@ export class Scheduler {
   promote(): void {
     if (this.leading) return;
     this.leading = true;
+    if (!this.began) return; // `start()` arms the timers when its pass ends
     for (const slot of this.slots.values()) {
       const { connector, ctx } = slot;
       if (slot.stopped || !connector.run || connector.network === false || ctx.health.status === 'stub') continue;
@@ -212,13 +220,50 @@ export class Scheduler {
     }
   }
 
-  /** Follower: the leader ran these connectors; read what they left in the cache (no request, no store write). */
+  /**
+   * This tab lost the lead (another tab took it): the network connectors stop. Timers are cleared, a run in flight finishes without
+   * scheduling or announcing, and a topic-gated connector (the ISS socket) is told its topic has no subscribers.
+   */
+  demote(): void {
+    if (!this.leading) return;
+    this.leading = false;
+    this.epoch++;
+    for (const slot of this.slots.values()) {
+      const { connector, ctx } = slot;
+      if (connector.network === false) continue;
+      this.clock.clearTimeout(slot.timer);
+      slot.timer = undefined;
+      ctx.health.nextRunAt = undefined;
+      // the same signal as the last subscriber leaving: iss-live closes its socket
+      if (connector.topic) this.deps.hub.emit('topic', { topic: connector.topic, count: 0 });
+    }
+  }
+
+  /** Follower: the leader ran these connectors; read what they left in the cache (no request, no store write). One pass per connector at a time; a run announced meanwhile means one more pass. */
   async rehydrate(ids: string[]): Promise<void> {
-    if (this.leading || !this.deps.hydrate) return;
-    const slots = ids.map((id) => this.slots.get(id)).filter((s): s is Slot => !!s && !s.stopped && !!s.connector.run);
-    // credentials were set since this tab started: the connector is no longer a stub
-    for (const s of slots) if (s.ctx.health.status === 'stub' && !s.connector.stub?.(this.deps.config)) await this.refresh(s.connector.id);
-    await this.hydrate(slots.filter((s) => s.ctx.health.status !== 'stub'));
+    await Promise.all(ids.map((id) => this.rehydrateOne(id)));
+  }
+
+  private async rehydrateOne(id: string): Promise<void> {
+    const busy = this.rehydrating.get(id);
+    if (busy) {
+      busy.again = true;
+      return;
+    }
+    const state = { again: false };
+    this.rehydrating.set(id, state);
+    try {
+      do {
+        state.again = false;
+        const slot = this.slots.get(id);
+        if (this.leading || !this.deps.hydrate || !slot || slot.stopped || !slot.connector.run) return;
+        // credentials were set since this tab started: the connector is no longer a stub
+        if (slot.ctx.health.status === 'stub' && !slot.connector.stub?.(this.deps.config)) await this.refresh(id);
+        if (slot.ctx.health.status !== 'stub') await this.hydrate([slot]);
+      } while (state.again);
+    } finally {
+      this.rehydrating.delete(id);
+    }
   }
 
   stop(): void {
@@ -292,6 +337,7 @@ export class Scheduler {
     }
     slot.running = true;
     const before = `${ctx.health.status}|${ctx.health.lastError}`;
+    const epoch = this.epoch;
     slot.stale = false;
     slot.retryInMs = undefined;
     slot.fetches = 0;
@@ -305,12 +351,14 @@ export class Scheduler {
       Object.assign(ctx.health, { status: 'ok', lastOkAt: this.clock.now(), failures: 0 });
       if (!slot.stale) ctx.health.lastError = undefined;
       if (/^waiting for the request spacing/.test(ctx.health.note ?? '')) ctx.health.note = undefined;
-      this.deps.onRan?.(connector.id);
+      if (epoch === this.epoch) this.deps.onRan?.(connector.id);
     } catch (err) {
       if (err instanceof LimitedError) this.limited(slot, err);
       else this.fail(slot, err);
     }
     slot.running = false;
+    // demoted while the run was in flight: no next timer, nothing announced (unless this tab has been promoted again since)
+    if (epoch !== this.epoch && !this.leading) return;
     const offlineDone = config.offline && connector.network !== false;
     if (offlineDone) {
       if (ctx.health.status === 'error') Object.assign(ctx.health, { status: 'disabled', note: 'OFFLINE=1 and nothing cached' });
