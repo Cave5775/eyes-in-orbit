@@ -21,6 +21,7 @@ import { defaultUpstreams, setAppBase, setUpstreams } from '../engine/net/upstre
 import { Scheduler, type Connector } from '../engine/scheduler';
 import { EntitySearch } from '../engine/search';
 import { createQuotaRelief } from '../engine/store/quota-relief';
+import { watchWrites } from '../engine/store/write-watch';
 import { PRUNE_KEEP_PREFIXES, PRUNE_MAX_AGE_MS, openKv, readOnlyKv, type KvStore } from '../engine/store';
 import { TabSync, browserTabs, type TabsOptions } from '../engine/tab-sync';
 import { TelemetryService } from '../engine/telemetry';
@@ -101,6 +102,8 @@ export function createDataService(opts: DataServiceOptions): DataService {
 
   const hub = new Hub();
   let kv!: KvStore;
+  let watched: ReturnType<typeof watchWrites> | undefined;
+  let mpGone = false;
   let closeKv: (() => void) | undefined;
   let storage: StorageInfo = { persistent: false };
   let scheduler!: Scheduler;
@@ -170,6 +173,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
       if (!mpCtl?.signal.aborted) return mpRun;
       await mpRun.catch(() => undefined);
     }
+    mpGone = false;
     const ctl = (mpCtl = new AbortController());
     const mpBeat = setInterval(() => sync?.publishMp(mp), MP_BEAT_MS); // the other tabs expire a download they stop hearing about
     const run = (async (): Promise<MinorPlanetStatus> => {
@@ -177,7 +181,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
       try {
         await downloadMinorPlanets({
           store: kv, limiter, withLock, offline: config.offline || http.offline, signal: ctl.signal, fetch: opts.fetch, minOrbits: opts.minOrbits,
-          onPhase: (phase) => setMp({ ...before, state: 'downloading', phase }),
+          onPhase: (phase) => setMp({ ...(mpGone ? {} : before), state: 'downloading', phase }),
         }, { force: o?.force });
         setMp(await mpStored());
       } catch (err) {
@@ -265,8 +269,8 @@ export function createDataService(opts: DataServiceOptions): DataService {
       case 'iss': return { value: { fix: hub.issFix, telemetry: [...hub.telemetry.values()], arrays: hub.issArrays } };
       case 'health': {
         await readEstimate(); // the estimate moves while the app runs
-        // writes the limiter could not make (the store refuses them) show as the storage error while they keep failing
-        const failing = limiter?.writeError;
+        // a failed store write (any caller) shows as the storage error until the next write succeeds
+        const failing = watched?.writeError;
         return { value: { serverTime: Date.now(), entityCount: hub.graph.size, connectors: await ownHealth(), storage: failing && !storage.error ? { ...storage, error: failing } : storage } };
       }
       case 'ascent': return { value: telemetry.series(String(a[0])) ?? null };
@@ -312,19 +316,28 @@ export function createDataService(opts: DataServiceOptions): DataService {
 
   // ---- startup
   const init = async (): Promise<void> => {
-    if (opts.kv) kv = opts.kv;
+    let inner: KvStore;
+    if (opts.kv) inner = opts.kv;
     else {
       // a full store frees tiles, textures and the minor-planet set, in that order, instead of failing every write
       const opened = await openKv({
         onQuotaExceeded: createQuotaRelief({
           store: () => kv,
-          onMinorPlanetsChanged: () => { if (!mpRun) void mpStored().then(setMp, () => undefined); },
+          onMinorPlanetsChanged: () => {
+            // a download that runs shows no stored counts any more (the old set is gone); one that does not shows what is stored
+            if (mpRun) { mpGone = true; setMp({ state: mp.state, ...(mp.phase ? { phase: mp.phase } : {}) }); } else void mpStored().then(setMp, () => undefined);
+          },
+          // the download holds this lock; a small write that finds it taken leaves every minor-planet row alone
+          tryLock: typeof navigator !== 'undefined' && navigator.locks
+            ? <T>(name: string, fn: () => Promise<T>) => navigator.locks.request(name, { ifAvailable: true }, async (lock) => (lock ? await fn() : undefined)) as Promise<T | undefined>
+            : undefined,
         }),
       });
-      kv = opened.kv;
-      closeKv = () => (kv as unknown as { close?: () => void }).close?.();
+      inner = opened.kv;
+      closeKv = () => (inner as unknown as { close?: () => void }).close?.();
       storage = { persistent: opened.persistent, ...(opened.error ? { error: opened.error } : {}) };
     }
+    kv = watched = watchWrites(inner);
     await readEstimate();
     try {
       // the last good CelesTrak and MPCORB downloads are kept at any age (celestrak may stay unreachable for weeks)

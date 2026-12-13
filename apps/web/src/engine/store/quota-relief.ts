@@ -1,4 +1,4 @@
-import { MPCORB_CHUNK_PREFIX, MPCORB_META_KEY, MPCORB_PENDING_KEY, mpcorbChunkKey, type StoredMeta } from '../connectors/minor-planets';
+import { MPCORB_CHUNK_PREFIX, MPCORB_LOCK, MPCORB_META_KEY, MPCORB_PENDING_KEY, mpcorbChunkKey, type StoredMeta } from '../connectors/minor-planets';
 import { TEXTURE_PREFIX } from '../textures';
 import { GIBS_TILE_PREFIX, MMGIS_TILE_PREFIX } from '../tiles';
 import type { QuotaHook, QuotaInfo } from './idb-kv';
@@ -15,27 +15,27 @@ export interface QuotaReliefOptions {
   store: () => KvStore;
   /** the stored minor-planet set changed (deleted), so the status sent to the page can be refreshed */
   onMinorPlanetsChanged?: () => void;
+  /**
+   * Run `fn` holding the minor-planet download lock only if nobody holds it right now (no waiting: a caller that holds it itself
+   * gets undefined too, so it cannot deadlock). Without it a small write never touches the minor-planet set.
+   */
+  tryLock?: <T>(name: string, fn: () => Promise<T>) => Promise<T | undefined>;
 }
-
-/** the generation a minor-planet key belongs to (a chunk row), or undefined */
-const chunkGen = (key: string): number | undefined => {
-  const m = key.startsWith(MPCORB_CHUNK_PREFIX) ? /^mpcorb:v1:g(\d+):chunk:\d+$/.exec(key) : null;
-  return m ? Number(m[1]) : undefined;
-};
 
 /**
  * The hook for `IdbKv.onQuotaExceeded`: frees browser storage in a fixed order, one stage per call (the store calls it again when
  * the retry still fails, up to `MAX_RELIEF_STEPS` times): close-up tiles down to half, then to zero, then body textures, then the
  * stored minor-planet set. Stages that free nothing are skipped inside one call, so it returns true only when something was freed.
  *
- *  - never evicts what the failing write is itself storing: a tile write only frees tiles, a texture write tiles and textures, and a
- *    minor-planet write spares its own generation (the chunk rows and meta row of the generation being written)
+ *  - never evicts what the failing write is itself storing: a tile write only frees tiles, a texture write tiles and textures. The
+ *    minor-planet set is touched only by a credentials write (last resort, and only while no download holds the lock); a minor-planet
+ *    key frees tiles and textures only, the refresh itself decides about the old set (`storePacked`)
  *  - single flight: writes that fail together share one run
  *  - cannot recurse: it only deletes and lists, never writes, so it never reaches the hook again
  *  - the minor-planet set goes meta row first, then its chunks, so a half-deleted set never reads as ready
  */
 export function createQuotaRelief(opts: QuotaReliefOptions): QuotaHook {
-  const { store, onMinorPlanetsChanged } = opts;
+  const { store, onMinorPlanetsChanged, tryLock } = opts;
   let flight: Promise<boolean> | undefined;
 
   const tiles = (share: number): Stage['run'] => async () => {
@@ -62,24 +62,37 @@ export function createQuotaRelief(opts: QuotaReliefOptions): QuotaHook {
     return freed;
   };
 
+  const readSet = async () => ({
+    meta: (await store().get<StoredMeta>(MPCORB_META_KEY))?.value,
+    pending: (await store().get<{ gen: number }>(MPCORB_PENDING_KEY))?.value,
+  });
+
+  /** Delete the complete set, meta row first (from then on it no longer reads as ready), then its chunks. */
+  const dropSet = async (meta: StoredMeta): Promise<void> => {
+    await store().delete(MPCORB_META_KEY);
+    await dropGeneration(meta.gen, meta.chunks);
+  };
+
   const minorPlanets = async (info: QuotaInfo): Promise<boolean> => {
     const kv = store();
-    const meta = (await kv.get<StoredMeta>(MPCORB_META_KEY))?.value;
-    const pending = (await kv.get<{ gen: number }>(MPCORB_PENDING_KEY))?.value;
-    // the generation this write belongs to is spared: a chunk row names it, the meta commit and a renew belong to the pending one
-    const own = chunkGen(info.key) ?? (info.key === MPCORB_META_KEY ? pending?.gen : undefined);
-    let freed = false;
-    if (meta && meta.gen !== own) {
-      await kv.delete(MPCORB_META_KEY); // first: from here on the set no longer reads as ready
-      freed = true;
-      await dropGeneration(meta.gen, meta.chunks);
-    }
-    if (pending && pending.gen !== own && pending.gen !== meta?.gen) {
-      freed = (await dropGeneration(pending.gen)) || freed; // an orphan of an earlier failed download
-      await kv.delete(MPCORB_PENDING_KEY);
-    }
+    // No minor-planet key ever evicts the set: a refresh decides for itself (`storePacked`), a renew keeps its rows
+    if (rankOf(info.key) === 2) return false;
+    // A small write (credentials only: the limiter and failure gates work from memory) may evict a complete, idle catalogue as the
+    // last resort. While a download runs (this tab or another: it holds the lock) every minor-planet row is left alone, pending
+    // rows included.
+    if (!info.key.startsWith('credential:') || !tryLock) return false;
+    const freed = await tryLock(MPCORB_LOCK, async () => {
+      const { meta, pending } = await readSet();
+      let any = false;
+      if (meta) { await dropSet(meta); any = true; }
+      if (pending && pending.gen !== meta?.gen) {
+        any = (await dropGeneration(pending.gen)) || any; // an orphan of an earlier failed download
+        await kv.delete(MPCORB_PENDING_KEY);
+      }
+      return any;
+    });
     if (freed) onMinorPlanetsChanged?.();
-    return freed;
+    return freed === true;
   };
 
   const stages: Stage[] = [
