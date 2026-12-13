@@ -28,8 +28,8 @@ export interface QuotaReliefOptions {
  * stored minor-planet set. Stages that free nothing are skipped inside one call, so it returns true only when something was freed.
  *
  *  - never evicts what the failing write is itself storing: a tile write only frees tiles, a texture write tiles and textures. The
- *    minor-planet set is touched only by a credentials write (last resort, and only while no download holds the lock) or by the
- *    meta commit of a refresh whose chunks are all stored; a refresh's own pending or chunk write never evicts the old set
+ *    minor-planet set is touched only by a credentials write (last resort, and only while no download holds the lock); a minor-planet
+ *    key frees tiles and textures only, the refresh itself decides about the old set (`storePacked`)
  *  - single flight: writes that fail together share one run
  *  - cannot recurse: it only deletes and lists, never writes, so it never reaches the hook again
  *  - the minor-planet set goes meta row first, then its chunks, so a half-deleted set never reads as ready
@@ -75,16 +75,8 @@ export function createQuotaRelief(opts: QuotaReliefOptions): QuotaHook {
 
   const minorPlanets = async (info: QuotaInfo): Promise<boolean> => {
     const kv = store();
-    if (rankOf(info.key) === 2) {
-      // A refresh never evicts the complete old set for its own rows (pending marker, chunks): the refresh fails and cleans up
-      // after itself (`storePacked`). Only the meta commit, with every new chunk stored, may replace it.
-      if (info.key !== MPCORB_META_KEY) return false;
-      const { meta, pending } = await readSet();
-      if (!meta || !pending || pending.gen === meta.gen) return false; // a renew keeps its rows
-      await dropSet(meta);
-      onMinorPlanetsChanged?.();
-      return true;
-    }
+    // No minor-planet key ever evicts the set: a refresh decides for itself (`storePacked`), a renew keeps its rows
+    if (rankOf(info.key) === 2) return false;
     // A small write (credentials only: the limiter and failure gates work from memory) may evict a complete, idle catalogue as the
     // last resort. While a download runs (this tab or another: it holds the lock) every minor-planet row is left alone, pending
     // rows included.

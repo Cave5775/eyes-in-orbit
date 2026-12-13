@@ -7,6 +7,7 @@ import { guardedFetch } from '../../src/engine/net/guarded-fetch';
 import { Limiter, limitKey } from '../../src/engine/net/limiter';
 import type { SourceLimit } from '../../src/engine/net/limits';
 import { MemoryKv, withQuotaRetry, type KvStore } from '../../src/engine/store';
+import { watchWrites } from '../../src/engine/store/write-watch';
 import { createQuotaRelief } from '../../src/engine/store/quota-relief';
 import { GIBS_TILE_PREFIX, MMGIS_TILE_PREFIX } from '../../src/engine/tiles';
 import { textureKey } from '../../src/engine/textures';
@@ -219,12 +220,53 @@ describe('quota relief', () => {
     await seedMinorPlanets(kv, 5, 2, 100);
     await expect(kv.putBlob('limit:src', bytes(150), 1e9, T0)).rejects.toThrow();
     expect(await storedMinorPlanets(kv)).toBeDefined();
-    // the commit: every new chunk is stored, only the old meta and its chunks make room
-    const { kv: kv2 } = rigCap(300);
-    await seedMinorPlanets(kv2, 5, 1, 100);
-    await kv2.put(MPCORB_PENDING_KEY, { gen: 9 }, 1e9, 9);
-    await kv2.putBlob(mpcorbChunkKey(9, 0), bytes(100), 1e9, 9);
-    expect(await kv2.blobInfo(mpcorbChunkKey(5, 0))).toBeDefined();
+  });
+
+  /** the meta row does not fit while `full()` says so */
+  class MetaFull extends MemoryKv {
+    constructor(public full: () => Promise<boolean>) { super(); }
+    override async put(key: string, ...a: [unknown, number, number?]): Promise<void> {
+      if (key === MPCORB_META_KEY && (await this.full())) throw quota();
+      return super.put(key, ...a);
+    }
+  }
+
+  it('a renew with an orphan pending marker and a full store keeps the set readable: the hook never touches minor-planet rows', async () => {
+    let armed = false;
+    const kv = new MetaFull(async () => armed);
+    await seedMinorPlanets(kv, 5, 2, 100);
+    armed = true;
+    await kv.put(MPCORB_PENDING_KEY, { gen: 9 }, 1e9, 9); // left by a tab that closed
+    const hook = createQuotaRelief({ store: () => kv, tryLock: async (_n, fn) => fn() });
+    await expect(withQuotaRetry(() => kv.put(MPCORB_META_KEY, { x: 1 }, 1e9), hook, { store: 'kv', key: MPCORB_META_KEY })).rejects.toThrow();
+    expect(await storedMinorPlanets(kv)).toBeDefined();
+    expect((await kv.blobStats('mpcorb:')).bytes).toBe(200);
+  });
+
+  it('the commit frees the old generation itself when the meta row does not fit, and retries once', async () => {
+    const { bytes: packed } = await packMpcorbStream(new Blob([GZ]).stream(), { builtAt: T0 });
+    let armed = false;
+    const kv: MetaFull = new MetaFull(async () => armed && !!(await kv.blobInfo(mpcorbChunkKey(5, 0))));
+    await seedMinorPlanets(kv, 5, 1, 100);
+    armed = true;
+    const meta = await storePacked(kv, packed, T0 + 1000);
+    expect(meta.gen).toBe(T0 + 1000);
+    expect(await storedMinorPlanets(kv)).toMatchObject({ meta: { gen: T0 + 1000 } });
+    expect(await kv.blobInfo(mpcorbChunkKey(5, 0))).toBeUndefined();
+    expect(await kv.get(MPCORB_PENDING_KEY)).toBeUndefined();
+  });
+
+  it('a commit that fails twice leaves no orphan rows and no meta row over missing chunks', async () => {
+    const { bytes: packed } = await packMpcorbStream(new Blob([GZ]).stream(), { builtAt: T0 });
+    let armed = false;
+    const kv = new MetaFull(async () => armed);
+    await seedMinorPlanets(kv, 5, 1, 100);
+    armed = true;
+    await expect(storePacked(kv, packed, T0 + 1000)).rejects.toThrow();
+    expect(await kv.get(MPCORB_META_KEY)).toBeUndefined();
+    expect(await storedMinorPlanets(kv)).toBeUndefined();
+    expect((await kv.blobStats('mpcorb:')).bytes).toBe(0);
+    expect(await kv.get(MPCORB_PENDING_KEY)).toBeUndefined();
   });
 
   it('says nothing was freed when there is nothing to free, and shares one run between failures at once', async () => {
@@ -238,5 +280,21 @@ describe('quota relief', () => {
     await Promise.all([kv2.putBlob('other:a', bytes(100), 1e9, T0), kv2.putBlob('other:b', bytes(100), 1e9, T0)]);
     expect((await kv2.blobStats('other:')).bytes).toBe(200);
     expect(trim.mock.calls.length).toBeLessThanOrEqual(2 * 2 * 2); // one run (two prefixes per stage), not one per failing write
+  });
+});
+
+describe('write watch', () => {
+  it('a failure stays until a put of the same kind succeeds: deletes and other keys do not hide it', async () => {
+    const inner = new FailingKv();
+    const kv = watchWrites(inner);
+    await expect(kv.put('limit:a', 1, 1000)).rejects.toThrow();
+    expect(kv.writeError).toMatch(/QuotaExceeded/);
+    inner.failing = false;
+    await kv.put('describe:x', 1, 1000);
+    await kv.delete('limit:a');
+    await kv.putBlob('gibs-tile:t', new Uint8Array(1), 1000);
+    expect(kv.writeError).toMatch(/QuotaExceeded/);
+    await kv.put('limit:b', 1, 1000);
+    expect(kv.writeError).toBeUndefined();
   });
 });
