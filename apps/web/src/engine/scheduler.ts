@@ -15,6 +15,8 @@ export interface ConnectorContext {
   clock: Clock;
   /** this connector's mutable health record */
   health: ConnectorHealth;
+  /** aborted when this tab stops polling (it lost the lead, or the engine stops) while the run is going: stop at the next request, close what is open */
+  signal?: AbortSignal;
   log(msg: string): void;
   /** report a partial failure: the run still counts as ok but is retried sooner than the normal interval */
   softFail(msg: string, retryInMs?: number): void;
@@ -75,6 +77,8 @@ interface Slot {
   retryInMs?: number;
   /** cachedFetch calls so far in the current run */
   fetches: number;
+  /** a write of this connector's own to the store failed during the run */
+  storageFailed: boolean;
   /** the run was refused by the request limiter: do not run again before this time */
   limitedUntil?: number;
 }
@@ -90,6 +94,8 @@ export class Scheduler {
   private began = false;
   /** counts demotions: a run that began before one must not schedule or announce afterwards */
   private epoch = 0;
+  /** aborted by demote() and stop(); each run takes the one that is current when it starts */
+  private ctl = new AbortController();
   private rehydrating = new Map<string, { again: boolean }>();
 
   constructor(
@@ -97,8 +103,8 @@ export class Scheduler {
       hub: Hub; config: Config; store: KvStore; http: Http; clock?: Clock; hydrate?: Hydration;
       /** start as a follower (default: a leader that polls) */
       follower?: boolean;
-      /** a connector's run finished without error (the leader tells the follower tabs) */
-      onRan?: (id: string) => void;
+      /** a connector's run finished without error (the leader tells the follower tabs); `shared`: none of its own writes to the store failed */
+      onRan?: (id: string, shared: boolean) => void;
     },
     connectors: Connector[],
     private jitterMs = 1000,
@@ -110,9 +116,9 @@ export class Scheduler {
       const health = deps.hub.healthOf(connector.id);
       if (deps.config.offline && connector.network !== false) health.offline = true;
       const slot: Slot = {
-        connector, failures: 0, running: false, stopped: false, gated: false, stale: false, fetches: 0,
+        connector, failures: 0, running: false, stopped: false, gated: false, stale: false, fetches: 0, storageFailed: false,
         ctx: {
-          hub: deps.hub, config: deps.config, store: deps.store, http: deps.http, clock: this.clock, health,
+          hub: deps.hub, config: deps.config, store: failureWatch(deps.store, () => { slot.storageFailed = true; }), http: deps.http, clock: this.clock, health,
           log: (msg) => console.log(`[${connector.id}] ${msg}`),
           softFail: (msg, retryInMs) => {
             slot.stale = true;
@@ -121,7 +127,10 @@ export class Scheduler {
             health.lastErrorAt = this.clock.now();
           },
           cachedFetch: async (key, url, ttl, parse, headers, ro) => {
+            // a run of a tab that stopped polling sends nothing more
+            if (slot.ctx.signal?.aborted) throw new Error('this tab no longer polls');
             const res = await deps.http.cachedFetch(key, url, ttl, parse, headers, ro);
+            if (res.storageError) slot.storageFailed = true;
             // true only when every response of this run came from the cache
             health.fromCache = slot.fetches++ === 0 ? res.fromCache : !!health.fromCache && res.fromCache;
             // a stale copy is served; a limited request is retried when the limiter allows it, a failed one after `staleRetryMs`
@@ -228,14 +237,14 @@ export class Scheduler {
     if (!this.leading) return;
     this.leading = false;
     this.epoch++;
+    this.ctl.abort();
+    this.ctl = new AbortController();
     for (const slot of this.slots.values()) {
       const { connector, ctx } = slot;
       if (connector.network === false) continue;
       this.clock.clearTimeout(slot.timer);
       slot.timer = undefined;
       ctx.health.nextRunAt = undefined;
-      // the same signal as the last subscriber leaving: iss-live closes its socket
-      if (connector.topic) this.deps.hub.emit('topic', { topic: connector.topic, count: 0 });
     }
   }
 
@@ -267,6 +276,7 @@ export class Scheduler {
   }
 
   stop(): void {
+    this.ctl.abort();
     this.clock.clearInterval(this.healthTimer);
     for (const s of this.slots.values()) {
       s.stopped = true;
@@ -341,6 +351,8 @@ export class Scheduler {
     slot.stale = false;
     slot.retryInMs = undefined;
     slot.fetches = 0;
+    slot.storageFailed = false;
+    ctx.signal = this.ctl.signal;
     slot.limitedUntil = undefined;
     ctx.health.fromCache = false;
     ctx.health.note = undefined;
@@ -351,9 +363,11 @@ export class Scheduler {
       Object.assign(ctx.health, { status: 'ok', lastOkAt: this.clock.now(), failures: 0 });
       if (!slot.stale) ctx.health.lastError = undefined;
       if (/^waiting for the request spacing/.test(ctx.health.note ?? '')) ctx.health.note = undefined;
-      if (epoch === this.epoch) this.deps.onRan?.(connector.id);
+      if (epoch === this.epoch) this.deps.onRan?.(connector.id, !slot.storageFailed);
     } catch (err) {
-      if (err instanceof LimitedError) this.limited(slot, err);
+      // the tab stopped polling during the run: whatever stopped it is not the connector's failure
+      if (ctx.signal?.aborted) { /* nothing to record */ }
+      else if (err instanceof LimitedError) this.limited(slot, err);
       else this.fail(slot, err);
     }
     slot.running = false;
@@ -411,4 +425,24 @@ export class Scheduler {
     const cap = interval < 60_000 ? 60_000 : Math.min(interval, MAX_BACKOFF_MS);
     return Math.min(base * 2 ** (slot.failures - 1), cap) * (0.9 + this.clock.random() * 0.2);
   }
+}
+
+/** A view of the store that tells `onFail` when a write through it is refused (quota, closed database); the error still reaches the caller. */
+function failureWatch(store: KvStore, onFail: () => void): KvStore {
+  const WRITES = new Set<PropertyKey>(['put', 'putBlob', 'delete']);
+  return new Proxy(store, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop, target);
+      if (typeof v !== 'function') return v;
+      if (!WRITES.has(prop)) return v.bind(target);
+      return async (...args: unknown[]) => {
+        try {
+          return await v.apply(target, args);
+        } catch (err) {
+          onFail();
+          throw err;
+        }
+      };
+    },
+  });
 }

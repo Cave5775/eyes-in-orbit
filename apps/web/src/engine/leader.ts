@@ -151,13 +151,14 @@ export class Leadership {
   private silent = false;
   private visible = false;
   private noStealUntil = 0;
+  private stealTimer?: ReturnType<typeof setTimeout>;
   /** per tab, so two visible followers do not try at the same moment */
   private jitterMs: number;
 
   constructor(private o: LeadershipOptions) {
     let h = 0;
     for (const c of o.tabId) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    this.jitterMs = h % STEAL_JITTER_MS;
+    this.jitterMs = 1 + (h % STEAL_JITTER_MS);
   }
 
   /** Joins the election; resolves with this tab's role as soon as the lock manager answers (immediately when the lock is free). */
@@ -202,6 +203,7 @@ export class Leadership {
 
   /** Ask for the lock without `ifAvailable`: granted when the holder is gone (or, with `steal`, at once). */
   private queue(opts: { steal?: boolean }): void {
+    if (this.stopped) return; // a steal that is granted cannot be taken back: never ask once stopped
     this.abort.abort();
     const ctl = (this.abort = new AbortController());
     const o = opts.steal ? { steal: true } : { signal: ctl.signal };
@@ -264,6 +266,7 @@ export class Leadership {
     this.stopped = true;
     this.send({ t: 'bye' });
     this.o.clock.clearInterval(this.beatTimer);
+    this.o.clock.clearTimeout(this.stealTimer);
     this.abort.abort();
     this.release?.();
     this.close();
@@ -316,10 +319,18 @@ export class Leadership {
       this.silent = true;
       this.o.handlers.onLeaderSilent(true);
     }
-    if (this.visible && age > STEAL_SILENT_MS + this.jitterMs && now >= this.noStealUntil) {
-      this.noStealUntil = now + STEAL_COOLDOWN_MS;
-      this.queue({ steal: true });
+    if (this.visible && age > STEAL_SILENT_MS && now >= this.noStealUntil && !this.stealTimer) {
+      // each tab waits its own offset (finer than a tick) and looks again: a beat from the tab that stole first ends the others' wish
+      this.stealTimer = this.o.clock.setTimeout(() => { this.stealTimer = undefined; this.trySteal(); }, this.jitterMs);
     }
+  }
+
+  private trySteal(): void {
+    const now = this.o.clock.now();
+    if (this.stopped || this.role !== 'follower' || !this.visible || now < this.noStealUntil) return;
+    if (now - this.lastLeaderSeen <= STEAL_SILENT_MS) return;
+    this.noStealUntil = now + STEAL_COOLDOWN_MS;
+    this.queue({ steal: true });
   }
 
   private dropPeer(id: string): void {

@@ -604,3 +604,86 @@ describe('minor-planet cancel', () => {
     expect(world.bus.log.some((m) => m.from === 'B' && m.data.t === 'mp' && m.data.status.state !== 'downloading')).toBe(false);
   });
 });
+
+describe('a demoted tab stops its runs', () => {
+  it('a run in flight when the lead is lost sees an aborted signal and its next cachedFetch sends nothing', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const seen: { aborted?: boolean; threw?: string } = {};
+    const conn: Connector = {
+      id: 'snapi', intervalMs: 60_000,
+      async run(ctx) { await gate; seen.aborted = ctx.signal?.aborted; try { await ctx.cachedFetch('k', 'https://x.test/a', 1000, (t) => t); } catch (e) { seen.threw = (e as Error).message; } },
+    };
+    const kv = new MemoryKv();
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('x'));
+    const hub = new Hub(0);
+    const sch = new Scheduler({ hub, config: cfg(), store: kv, http: new Http(kv, { fetch: fetchMock, limiter: new Limiter(kv, { limits: {} }) }) }, [conn], 0);
+    await sch.start();
+    await advance(10);
+    sch.demote();
+    release();
+    await advance(10);
+    expect(seen).toEqual({ aborted: true, threw: expect.stringMatching(/no longer polls/) });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(hub.healthOf('snapi').status).not.toBe('error'); // not the connector's failure
+    sch.stop();
+  });
+});
+
+describe('a leader reports whether its own writes worked', () => {
+  it('a failing write of another kind does not mark a run, a fresh-cache run after failures clears the mark', async () => {
+    class Flaky extends MemoryKv {
+      failKey = '';
+      override async put(...args: Parameters<MemoryKv['put']>): Promise<void> { if (args[0].startsWith(this.failKey) && this.failKey) throw new DOMException('full', 'QuotaExceededError'); return super.put(...args); }
+    }
+    const kv = new Flaky();
+    const world = newWorld(kv);
+    const answer = () => new Response(readFileSync(new URL('../fixtures/celestrak-stations.json', import.meta.url), 'utf8'), { status: 200 });
+    const [a, b] = await open(world, ['A', 'B'], { answer, connectors: [createCelestrak()] });
+    kv.failKey = 'limit:'; // only the limiter's rows fail: the connector's own cache rows are written
+    await advance(90_000);
+    expect(a.calls('celestrak')).toBeGreaterThan(0);
+    const note = async () => (await b.rpc('health')).connectors.find((c: any) => c.id === 'celestrak').note ?? '';
+    expect(await note()).not.toMatch(/could not store/);
+    kv.failKey = 'celestrak:'; // now its own cache rows fail
+    await advance(3 * 3600_000 + 120_000); // past the TTL: it fetches again
+    expect(await note()).toMatch(/could not store/);
+    kv.failKey = '';
+    await advance(3 * 3600_000 + 120_000);
+    expect(await note()).not.toMatch(/could not store/);
+  });
+});
+
+describe('stealing', () => {
+  it('a tab that stopped does not steal, and a pending steal wish ends with stop()', async () => {
+    const world = newWorld();
+    const [, b] = await open(world, ['A', 'B'], { connectors: [dsn] });
+    b.send({ kind: 'visibility', visible: true });
+    world.bus.muted.add('A');
+    await advance(22_000); // silent long enough: the offset timer is running
+    await b.service.stop();
+    await advance(30_000);
+    expect(world.locks.holder(LEADER_LOCK)).toBe('A');
+  });
+
+  it('two visible followers: the offsets are finer than a tick and the second sees the first one lead', async () => {
+    const world = newWorld();
+    const [a, b, c] = await open(world, ['A', 'B', 'C'], { connectors: [dsn] });
+    b.send({ kind: 'visibility', visible: true });
+    c.send({ kind: 'visibility', visible: true });
+    world.bus.muted.add('A');
+    const takes: string[] = [];
+    const orig = world.locks.view;
+    void orig;
+    let last: string | undefined = 'A';
+    for (let i = 0; i < 90_000; i += 100) {
+      await advance(100);
+      const h = world.locks.holder(LEADER_LOCK);
+      if (h !== last) { takes.push(h ?? '-'); last = h; }
+    }
+    expect(takes.length).toBe(1);
+    const loser = takes[0] === 'B' ? c : b;
+    expect(loser.fetchMock).not.toHaveBeenCalled();
+    void a;
+  });
+});

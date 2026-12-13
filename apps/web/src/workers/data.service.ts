@@ -386,7 +386,7 @@ export function createDataService(opts: DataServiceOptions): DataService {
     }, opts.tabs === undefined ? browserTabs() : opts.tabs);
     const role = await sync.start();
     scheduler = new Scheduler({
-      hub, config, store: kv, http, hydrate: { http: hydrateHttp, store: roStore }, follower: role === 'follower', onRan: (id) => sync.announceRan(id, !watched?.writeError),
+      hub, config, store: kv, http, hydrate: { http: hydrateHttp, store: roStore }, follower: role === 'follower', onRan: (id, shared) => sync.announceRan(id, shared),
     }, connectors.filter((c) => !off.has(c.id)), opts.jitterMs);
     sync.bind(scheduler); // the role as it is now, also when the lock came before the scheduler existed
     mp = await mpStored();

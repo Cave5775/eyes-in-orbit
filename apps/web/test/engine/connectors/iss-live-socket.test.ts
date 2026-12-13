@@ -60,6 +60,30 @@ describe('iss-live over a browser WebSocket', () => {
     vi.restoreAllMocks();
   });
 
+  it('closes the socket when the tab stopped polling while the limiter was being asked (signal aborted before the socket exists)', async () => {
+    const { ctx } = setup();
+    const ctl = new AbortController();
+    const run = issLive.run!({ ...ctx, signal: ctl.signal } as ConnectorContext);
+    ctl.abort(); // the demotion lands during `limiter.acquire`: no listener of the run existed yet
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await run).toBeUndefined();
+    expect(FakeSocket.all.length).toBe(1);
+    expect(FakeSocket.all[0].closed).toBe(true);
+  });
+
+  it('closes an open socket when the signal aborts', async () => {
+    const { ctx } = setup();
+    const ctl = new AbortController();
+    const run = issLive.run!({ ...ctx, signal: ctl.signal } as ConnectorContext);
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = FakeSocket.all[0];
+    ws.fire('open');
+    ctl.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.closed).toBe(true);
+    await run;
+  });
+
   it('connects with the Lightstreamer URL and protocol, creates the session on open and subscribes on CONOK', async () => {
     const { start } = setup();
     const { run, ws } = await start();
