@@ -64,5 +64,31 @@ describe('content security policy', () => {
       expect(h.headers.get('cache-control')).toBe('no-cache');
       await h.arrayBuffer();
     });
+
+    it('follows a rebuilt page: the policy matches the bytes sent, and HEAD answers the same headers', async () => {
+      const url = await up;
+      const next = '<!doctype html><script>var é = 2;</script>';
+      writeFileSync(join(base, 'index.html'), next);
+      try {
+        const r = await fetch(`${url}/some/route`);
+        expect(await r.text()).toBe(next);
+        expect(r.headers.get('content-security-policy')).toBe(contentSecurityPolicy([inlineScriptHash('var é = 2;')]));
+        expect(r.headers.get('cache-control')).toBe('no-cache');
+        const head = await fetch(`${url}/`, { method: 'HEAD' });
+        expect(head.headers.get('content-length')).toBe(String(Buffer.byteLength(next)));
+        expect(head.headers.get('content-security-policy')).toBe(r.headers.get('content-security-policy'));
+      } finally {
+        writeFileSync(join(base, 'index.html'), indexHtml);
+      }
+    });
+
+    it('never marks a missing file as cacheable, and leaves the relay its own stricter policy', async () => {
+      const url = await up;
+      const miss = await fetch(`${url}/vendor/x-1.0.0/nope.js`);
+      expect(miss.status).toBe(404);
+      expect(miss.headers.get('cache-control')).toBeNull();
+      const relay = await fetch(`${url}/relay`);
+      expect(relay.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    });
   });
 });
