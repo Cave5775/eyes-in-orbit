@@ -176,6 +176,13 @@ export interface SceneStats {
   arrays: { sources: ArraySources; joints: IssJoints | null } | null;
 }
 
+/** A rectangle of the canvas, CSS px. */
+export interface StageRect { x: number; y: number; w: number; h: number }
+/** Time constant of the glide to a new stage, s. */
+const STAGE_TAU_S = 0.16;
+/** Length of the opening turn of the Earth, ms. */
+const INTRO_MS = 2600;
+
 /** What the surface-aligned camera is centred on: an entity, or a fixed point over the ground (`alt` km above the ellipsoid, 0 on it). */
 type SurfaceSource = { kind: 'entity'; id: string } | { kind: 'latlon'; lat: number; lon: number; alt?: number };
 
@@ -402,6 +409,10 @@ export class SceneController {
   /** the animation loop is running (resize may redraw synchronously) */
   private started = false;
   private ro: ResizeObserver;
+  /** the uncovered part of the canvas: as drawn now, and as asked for (`setStage`; null: the whole canvas) */
+  private stage: StageRect = { x: 0, y: 0, w: 1, h: 1 };
+  private stageGoal: StageRect | null = null;
+  private stageAt = performance.now();
   private cleanup: (() => void)[] = [];
 
   constructor(private container: HTMLElement, private cb: SceneCallbacks) {
@@ -418,6 +429,7 @@ export class SceneController {
 
     this.camera.up.set(0, 0, 1);
     this.rig = new OrbitRig(this.camera, this.renderer.domElement);
+    this.rig.viewHeight = () => this.stage.h;
     this.rig.onGroundPan = (east, north, frame) => this.panSurface(east, north, frame);
     // eased input: off while drawing is paused (the Sky view owns the input then), under the Settings toggle, tuned by the developer options
     // the parameters object is rebuilt only when an option value or the reduced-motion preference changed, not per frame
@@ -698,8 +710,8 @@ export class SceneController {
     const x = c.x + dir.x * t, y = c.y + dir.y * t, z = c.z + dir.z * t;
     const geo = fixedToGeodetic([x * Math.cos(g) - y * Math.sin(g), x * Math.sin(g) + y * Math.cos(g), z], EARTH);
     return {
-      latDeg: geo.lat / DEG, lonDeg: geo.lon / DEG, groundDistKm: t, fovDeg: this.camera.fov,
-      viewportPx: this.renderer.domElement.height, aspect: this.camera.aspect, baseKmPerTexel: this.earthMap?.kmPerTexel,
+      latDeg: geo.lat / DEG, lonDeg: geo.lon / DEG, groundDistKm: t, fovDeg: this.lensFov,
+      viewportPx: this.renderer.domElement.height, aspect: this.lensAspect, baseKmPerTexel: this.earthMap?.kmPerTexel,
     };
   }
 
@@ -1865,7 +1877,7 @@ export class SceneController {
     // disc must not turn a click on a satellite drawn over it into a choice popup when zoomed in
     // one precedence rule between bodies and objects (lib/pick.ts `pickPrecedence`): the cursor in a body's disc belongs to it; a
     // moon's or an object's wider hit area does not reach into a planet's disc
-    const scan = bodyPickScan(this.celestial.shownBodies(), { origin: this.frameInfo.originV3, m, w, h, px, py, fovDeg: this.camera.fov });
+    const scan = bodyPickScan(this.celestial.shownBodies(), { origin: this.frameInfo.originV3, m, w, h, px, py, fovDeg: this.lensFov });
     const bodies = () => scan.extras;
     const cones = this.discCones;
     const r = gatherWithBodies(
@@ -1882,7 +1894,7 @@ export class SceneController {
   private pickMinorPlanet(px: number, py: number): boolean {
     const w = this.container.clientWidth, h = this.container.clientHeight;
     const v = new THREE.Vector3((px / w) * 2 - 1, 1 - (py / h) * 2, 0.5).unproject(this.rcam).normalize();
-    const pxPerRad = h / (2 * Math.tan((this.camera.fov * DEG) / 2));
+    const pxPerRad = h / (2 * Math.tan((this.lensFov * DEG) / 2));
     // the same two tests the point shader applies: a drawn body in front, a small far body's disc over it
     const cones = this.discCones;
     return this.minor.pick([v.x, v.y, v.z], PICK_RADIUS_PX / pxPerRad, (x, y, z) => this.occludedRel(x, y, z) || hiddenByDisc(x, y, z, cones), (o) => { if (o) this.cb.onPickMinorPlanet?.(o); });
@@ -2025,9 +2037,102 @@ export class SceneController {
   private resize(): void {
     const w = Math.max(1, this.container.clientWidth), h = Math.max(1, this.container.clientHeight);
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    if (!this.stageGoal) this.stage = { x: 0, y: 0, w, h };
+    this.applyStage();
     if (!this.disposed && this.started && !this.paused) this.draw(performance.now());
+  }
+
+  // ------------------------------------------------------------------ the stage
+
+  /**
+   * The part of the canvas that is not covered by panels, in CSS px of the container (null: all of it). The canvas fills the window
+   * and the panels lie over it, so the camera is composed for the stage: what it is centred on is in the middle of the stage, and FIT
+   * and the default view fill the stage, not the window. A change glides (at once with reduced motion, and for the first one).
+   */
+  setStage(rect: StageRect | null): void {
+    const first = !this.stageGoal;
+    this.stageGoal = rect ? { ...rect } : null;
+    if (first || prefersReducedMotion()) {
+      this.stage = this.stageTarget();
+      this.applyStage();
+    }
+  }
+
+  /** The first-person view (and the Sky view over it) uses the whole canvas: the sky survey behind it is centred on the window. */
+  private stageTarget(): StageRect {
+    const w = Math.max(1, this.container.clientWidth), h = Math.max(1, this.container.clientHeight);
+    const g = this.stageGoal;
+    return !g || this.fp || g.w < 40 || g.h < 40 ? { x: 0, y: 0, w, h } : { ...g };
+  }
+
+  /** One step of the glide to the stage asked for. */
+  private easeStage(wall: number): void {
+    const dt = Math.min(0.1, Math.max(0, (wall - this.stageAt) / 1000));
+    this.stageAt = wall;
+    const to = this.stageTarget(), s = this.stage;
+    if (s.x === to.x && s.y === to.y && s.w === to.w && s.h === to.h) return;
+    const k = prefersReducedMotion() ? 1 : 1 - Math.exp(-dt / STAGE_TAU_S);
+    let far = 0;
+    for (const p of ['x', 'y', 'w', 'h'] as const) {
+      s[p] += (to[p] - s[p]) * k;
+      far = Math.max(far, Math.abs(to[p] - s[p]));
+    }
+    if (far < 0.25) this.stage = to;
+    this.applyStage();
+  }
+
+  private applyStage(): void {
+    this.camera.aspect = this.stage.w / this.stage.h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** Vertical field (deg) of the whole canvas: wider than `camera.fov`, which is the field of the stage. Everything that turns angles into canvas pixels uses this one. */
+  private get lensFov(): number {
+    const h = Math.max(1, this.container.clientHeight);
+    return (2 * Math.atan(Math.tan((this.camera.fov * DEG) / 2) * (h / this.stage.h))) / DEG;
+  }
+
+  private get lensAspect(): number {
+    return Math.max(1, this.container.clientWidth) / Math.max(1, this.container.clientHeight);
+  }
+
+  /** The aspect for culling cones round the look direction: widened by how far that direction is from the middle of the canvas, so nothing at the far edge is dropped. */
+  private cullAspect(): number {
+    const w = Math.max(1, this.container.clientWidth), h = Math.max(1, this.container.clientHeight), s = this.stage;
+    const dx = Math.abs(s.x + s.w / 2 - w / 2), dy = Math.abs(s.y + s.h / 2 - h / 2);
+    return (w + 2 * dx + 2 * dy) / h;
+  }
+
+  /** The opening move (ui/Boot.tsx): the Earth turns into the default view. Not when a remembered frame or a selection already moved the camera. */
+  intro(): void {
+    if (this.selectedId || this.follow || this.fp || this.surfaceOn || prefersReducedMotion()) return;
+    const { dist, az, el } = this.rig;
+    this.rig.az = az - 1.5;
+    this.rig.el = el - 0.2;
+    this.rig.flyTo({ dist, az, el, durationMs: INTRO_MS });
+  }
+
+  /** Radius of the Earth's disc on the canvas, CSS px, and its centre: where the opening ring lands. Null when the camera is not looking at the Earth from afar. */
+  earthDisc(): { x: number; y: number; r: number } | null {
+    const d = this.camera.position.length();
+    if (this.fp || d < RE * 1.5 || this.rig.target.lengthSq() > RE * RE) return null;
+    const px = this.stage.h / (2 * Math.tan((this.camera.fov * DEG) / 2));
+    return { x: this.stage.x + this.stage.w / 2, y: this.stage.y + this.stage.h / 2, r: Math.tan(Math.asin(RE / d)) * px };
+  }
+
+  /**
+   * The opening's small Earth (ui/Boot.tsx): the finished picture is scaled as a whole, so that the disc lands at `at` (window px).
+   * The camera, the stage and everything composed for them stay as they are, so letting go is exact.
+   */
+  placeEarth(at: { x: number; y: number; r: number } | null): void {
+    const el = this.renderer.domElement, disc = at && this.earthDisc();
+    if (!at || !disc) {
+      el.style.transform = el.style.transformOrigin = '';
+      return;
+    }
+    const box = this.container.getBoundingClientRect(), k = at.r / disc.r;
+    el.style.transformOrigin = '0 0';
+    el.style.transform = `translate(${at.x - box.left - disc.x * k}px, ${at.y - box.top - disc.y * k}px) scale(${k})`;
   }
 
   // ------------------------------------------------------------------ frame loop
@@ -2050,6 +2155,7 @@ export class SceneController {
     // ONE sim time for the whole frame: markers, followed anchor, overlays and the camera must all be evaluated at the
     // same instant, or at x600 a few milliseconds of skew between them is a visible wobble of the followed object
     const t = clock.now();
+    this.easeStage(wall);
 
     const gmst = gmstRad(t);
     this.earthGroup.rotation.z = gmst;
@@ -2137,10 +2243,11 @@ export class SceneController {
 
     const rc = this.rcam;
     rc.fov = cam.fov;
-    rc.aspect = cam.aspect;
     rc.near = NEAR_KM;
     rc.far = FAR_KM;
-    rc.updateProjectionMatrix();
+    // the lens is that of the stage; the canvas shows more of the same picture around it (an off-axis frustum). This also updates the matrices
+    const st = this.stage;
+    rc.setViewOffset(st.w, st.h, -st.x, -st.y, Math.max(1, this.container.clientWidth), Math.max(1, this.container.clientHeight));
     rc.position.set(0, 0, 0);
     rc.quaternion.copy(cam.quaternion);
     rc.updateMatrixWorld(true);
@@ -2153,10 +2260,10 @@ export class SceneController {
     // shader's uniforms and the CPU test (`this.occ`) alike, and the disc cones below (uniform updates, no buffer upload)
     const u = this.pointMat.uniforms;
     const bodies = this.celestial.bodies();
-    this.occluders.build(bodies, this.camera.fov, this.container.clientHeight);
+    this.occluders.build(bodies, this.lensFov, this.container.clientHeight);
     setOccluderUniforms(u, this.occluders);
     // small, far bodies hide the non-exempt points over their disc: one cone per drawn body
-    this.discCones = discGroups(bodies, this.camera.fov, this.container.clientHeight, undefined, undefined, this.coneStats);
+    this.discCones = discGroups(bodies, this.lensFov, this.container.clientHeight, undefined, undefined, this.coneStats);
     this.discCones.forEach((g, i) => {
       u.uGroup.value[i].set(g.x, g.y, g.z, g.sinR);
       u.uGroupD.value[i] = g.dist;
@@ -2168,12 +2275,12 @@ export class SceneController {
     this.minor.setHidden(!isDrawn(classify(MINOR_PLANET_PROBE, this.query, this.ctx)) || !inScope({ parent: 'SUN', keep: false, kind: 'asteroid' }, this.scopeBodySet, this.scopeMode));
     const dirV = cam.getWorldDirection(this.patchDir);
     this.minor.update({
-      origin: f.origin, dir: [dirV.x, dirV.y, dirV.z], sun: sunPositionEci(t), simMs: t, fovRad: cam.fov * DEG, aspect: cam.aspect, heightPx: this.container.clientHeight,
+      origin: f.origin, dir: [dirV.x, dirV.y, dirV.z], sun: sunPositionEci(t), simMs: t, fovRad: this.lensFov * DEG, aspect: this.cullAspect(), heightPx: this.container.clientHeight,
     });
 
-    this.celestial.applyScope(this.bodyScoped, this.camera.fov, this.container.clientHeight); // another planet's moons: no glyph, label or pick
-    this.celestial.updateMarkers(this.camera.fov, this.container.clientHeight); // glyphs of the bodies too small to see
-    this.celestial.updateMeshes(this.camera.fov, this.container.clientHeight, selectedBodyEntityId(this.selectedId ? this.recs.get(this.selectedId) : null)); // body maps and models: when approached, or when the selection is the body or sits on it
+    this.celestial.applyScope(this.bodyScoped, this.lensFov, this.container.clientHeight); // another planet's moons: no glyph, label or pick
+    this.celestial.updateMarkers(this.lensFov, this.container.clientHeight); // glyphs of the bodies too small to see
+    this.celestial.updateMeshes(this.lensFov, this.container.clientHeight, selectedBodyEntityId(this.selectedId ? this.recs.get(this.selectedId) : null)); // body maps and models: when approached, or when the selection is the body or sits on it
     const tUp = perf.on ? performance.now() : 0;
     this.sats.pos.upload(f);
     this.dyn.pos.upload(f);
@@ -2182,7 +2289,7 @@ export class SceneController {
     this.overlays.forEach((o) => o.uploadFrame(f));
     this.pathOverlay?.uploadFrame(f);
     this.traverseOverlay?.uploadFrame(f);
-    this.patch.update(t, f.origin, cam.getWorldDirection(this.patchDir), cam.fov, cam.aspect, this.container.clientHeight);
+    this.patch.update(t, f.origin, cam.getWorldDirection(this.patchDir), this.lensFov, this.cullAspect(), this.container.clientHeight);
     if (perf.on) perf.time('upload', performance.now() - tUp);
   }
 
@@ -2242,7 +2349,7 @@ export class SceneController {
     if (!this.models.size) return;
     const f = this.modelFrame;
     f.t = t;
-    f.fovRad = (this.camera.fov * Math.PI) / 180;
+    f.fovRad = (this.lensFov * Math.PI) / 180;
     f.viewportPx = Math.max(1, this.container.clientHeight);
     const s = sunDirectionEci(t);
     f.sunDir = [s[0], s[1], s[2]];
@@ -2594,7 +2701,7 @@ export class SceneController {
     const x = c[0] - o.x, y = c[1] - o.y, z = c[2] - o.z; // camera-relative, float64
     const dist = Math.hypot(x, y, z), r = radiusKm * k;
     if (dist <= r * 1.02) return;
-    const rpx = apparentRadiusPx(dist, r, this.camera.fov, this.labelH);
+    const rpx = apparentRadiusPx(dist, r, this.lensFov, this.labelH);
     // the centre is inside the body's own occluder sphere: test a point just in front of its near surface instead
     const s = 1 - (r * 1.02) / dist;
     if (this.occ(x * s, y * s, z * s)) return;

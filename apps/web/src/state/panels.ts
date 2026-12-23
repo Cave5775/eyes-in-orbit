@@ -1,21 +1,19 @@
 import { create } from 'zustand';
 
-/** Panels the PANELS menu can show and hide. */
-export type PanelId = 'board' | 'observatories' | 'ticker' | 'legend';
+/** The parts of the frame that are only shown or hidden: they have a fixed place. The panels that can be moved are in state/workspace.ts. */
+export type PanelId = 'ticker' | 'legend';
 export type PanelVisibility = Record<PanelId, boolean>;
 
-export const PANEL_IDS: readonly PanelId[] = ['board', 'observatories', 'ticker', 'legend'];
+export const PANEL_IDS: readonly PanelId[] = ['ticker', 'legend'];
 
-/** What the menu shows for each panel (label, one-line hint). */
+/** What the menu shows for each (label, one-line hint). */
 export const PANEL_INFO: Record<PanelId, { label: string; hint: string }> = {
-  board: { label: 'Launches', hint: 'Upcoming launches with countdowns' },
-  observatories: { label: 'Observatories', hint: 'Telescopes and sites, with a Sky view from their position' },
-  ticker: { label: 'News ticker', hint: 'Scrolling spaceflight headlines' },
+  ticker: { label: 'News ticker', hint: 'Scrolling spaceflight headlines at the top' },
   legend: { label: 'Colour legend', hint: 'Category colours, bottom left of the scene' },
 };
 
-/** All panels start shown. (Older stored state may carry a `dsn` key: the DSN moved to the Data streams popup, and unknown keys are dropped.) */
-export const DEFAULT_PANELS: PanelVisibility = { board: true, observatories: true, ticker: true, legend: true };
+/** Both start shown. (Older stored state may carry `board`, `observatories` or `dsn`: those are panels of the workspace or gone, and unknown keys are dropped.) */
+export const DEFAULT_PANELS: PanelVisibility = { ticker: true, legend: true };
 
 export const PANELS_STORAGE_KEY = 'eio.panels.v1';
 
@@ -81,7 +79,7 @@ interface PanelsState {
   togglePanel(id: PanelId): void;
 }
 
-/** Panel visibility, remembered in this browser. Call `setPanel('board', true)` to open a panel from code. */
+/** Their visibility, remembered in this browser. */
 export const usePanels = create<PanelsState>((set, get) => {
   const apply = (visible: PanelVisibility) => {
     set({ visible });

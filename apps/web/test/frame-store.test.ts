@@ -221,6 +221,15 @@ describe('the focus in the store: selectedId, frame, lock, follow', () => {
   describe('focusLaunch', () => {
     const launch = (extra: Partial<Launch>): Launch => ({ id: 'l1', name: 'L', entityId: 'nope', net: '2026-11-01T00:00:00Z', ...extra }) as Launch;
 
+    it('puts an unlocked frame back on the Earth, so the ascent is not drawn relative to the body looked at before', () => {
+      st().selectObject('body-moon');
+      st().focusLaunch(launch({ entityId: 'iss' }));
+      expect(focusState()).toEqual({ selectedId: 'iss', frame: EARTH_CENTRE, frameLocked: false, follow: true });
+      st().setFrame('body-moon', true);
+      st().focusLaunch(launch({ entityId: 'iss' }));
+      expect(focusState()).toEqual({ selectedId: 'iss', frame: 'body-moon', frameLocked: true, follow: true });
+    });
+
     it('a launch with an entity is selectObject of it', () => {
       st().focusLaunch(launch({ entityId: 'iss' }));
       expect(focusState()).toEqual({ selectedId: 'iss', frame: 'body-earth', frameLocked: false, follow: true });
@@ -241,8 +250,8 @@ describe('the focus in the store: selectedId, frame, lock, follow', () => {
       .filter(([, text]) => re.test(text))
       .map(([f]) => f.replace('../src/ui/', ''))
       .sort();
-    // the routes: tree and list rows (EntityBrowser), breadcrumb (FrameBar), scene clicks and the popup (SceneView), the body markers of the sky view (SkyMarkers), DSN, detail
-    expect(calls(/selectObject/)).toEqual(['DetailPanel.tsx', 'DsnSection.tsx', 'EntityBrowser.tsx', 'FrameBar.tsx', 'ObservatoryPanel.tsx', 'SceneView.tsx', 'SkyMarkers.tsx']);
+    // the routes: tree and list rows (EntityBrowser), breadcrumb (FrameBar), scene clicks and the popup (SceneView), the body markers of the sky view (SkyMarkers), DSN, the close button of the Selection panel (Workspace)
+    expect(calls(/selectObject/)).toEqual(['DsnSection.tsx', 'EntityBrowser.tsx', 'FrameBar.tsx', 'ObservatoryPanel.tsx', 'SceneView.tsx', 'SkyMarkers.tsx', 'Workspace.tsx']);
     expect(calls(/s\.setFrame\b|getState\(\)\.setFrame\b/)).toEqual(['DetailPanel.tsx']); // (the scene's own ctl.setFrame is the mirror of the store)
     expect(calls(/s\.select\b|getState\(\)\.select\(|[{,]\s*select\s*[,}]/)).toEqual([]); // the old, differently-behaving entry point is gone
     expect(calls(/bodyTabs|role="tablist" aria-label="Body"/)).toEqual([]); // and so are the top-bar body tabs

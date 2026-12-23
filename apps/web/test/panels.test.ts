@@ -18,21 +18,15 @@ const broken: StorageLike = {
 };
 
 describe('panel visibility defaults', () => {
-  it('shows every panel', () => {
-    expect(DEFAULT_PANELS).toEqual({ board: true, observatories: true, ticker: true, legend: true });
+  it('shows both', () => {
+    expect(DEFAULT_PANELS).toEqual({ ticker: true, legend: true });
   });
 
-  it('keeps stored state from before the legend existed working (missing key takes its default)', () => {
-    expect(parsePanels('{"board":false,"ticker":true}')).toEqual({ board: false, observatories: true, ticker: true, legend: true });
-    expect(parsePanels('{"legend":false}')).toEqual({ board: true, observatories: true, ticker: true, legend: false });
-    expect(parsePanels('{"observatories":false}').observatories).toBe(false);
-  });
-
-  it('drops the dsn key of older stored state (the DSN moved to the Data streams popup)', () => {
-    const p = parsePanels('{"dsn":true,"board":false,"ticker":true,"legend":true}');
-    expect(p).toEqual({ board: false, observatories: true, ticker: true, legend: true });
-    expect('dsn' in p).toBe(false);
-    expect(JSON.parse(serialisePanels(p))).toEqual({ board: false, observatories: true, ticker: true, legend: true });
+  it('takes the default for a missing key and drops the keys of older stored state (those panels live in the workspace, or are gone)', () => {
+    expect(parsePanels('{"legend":false}')).toEqual({ ticker: true, legend: false });
+    const p = parsePanels('{"dsn":true,"board":false,"observatories":false,"ticker":false}');
+    expect(p).toEqual({ ticker: false, legend: true });
+    expect(JSON.parse(serialisePanels(p))).toEqual({ ticker: false, legend: true });
   });
 
   it('falls back to the defaults for empty, malformed or non-object input', () => {
@@ -42,29 +36,28 @@ describe('panel visibility defaults', () => {
 
 describe('parse and serialise', () => {
   it('round-trips every combination', () => {
-    for (let n = 0; n < 16; n++) {
-      const state = { board: !!(n & 1), ticker: !!(n & 2), legend: !!(n & 4), observatories: !!(n & 8) };
+    for (let n = 0; n < 4; n++) {
+      const state = { ticker: !!(n & 1), legend: !!(n & 2) };
       expect(parsePanels(serialisePanels(state))).toEqual(state);
     }
   });
 
   it('takes valid booleans, keeps the default for the rest and drops unknown keys', () => {
-    expect(parsePanels('{"board":"no","ticker":0,"extra":true}')).toEqual({ board: true, observatories: true, ticker: true, legend: true });
-    expect(parsePanels('{"board":false}')).toEqual({ board: false, observatories: true, ticker: true, legend: true });
-    expect(Object.keys(parsePanels('{"extra":1}'))).toEqual(['board', 'observatories', 'ticker', 'legend']);
+    expect(parsePanels('{"legend":"no","ticker":0,"extra":true}')).toEqual({ ticker: true, legend: true });
+    expect(Object.keys(parsePanels('{"extra":1}'))).toEqual(['ticker', 'legend']);
   });
 
   it('serialises only the known keys', () => {
-    expect(JSON.parse(serialisePanels({ board: false, observatories: true, ticker: true, legend: false, extra: 1 } as never))).toEqual({ board: false, observatories: true, ticker: true, legend: false });
+    expect(JSON.parse(serialisePanels({ ticker: true, legend: false, extra: 1 } as never))).toEqual({ ticker: true, legend: false });
   });
 });
 
 describe('storage access', () => {
   it('saves under the documented key and loads it back', () => {
     const s = memoryStorage();
-    expect(savePanels({ board: true, observatories: false, ticker: false, legend: false }, s)).toBe(true);
+    expect(savePanels({ ticker: false, legend: false }, s)).toBe(true);
     expect(Object.keys(s.data)).toEqual([PANELS_STORAGE_KEY]);
-    expect(loadPanels(s)).toEqual({ board: true, observatories: false, ticker: false, legend: false });
+    expect(loadPanels(s)).toEqual({ ticker: false, legend: false });
   });
 
   it('never throws when storage is missing or denies access', () => {
@@ -76,20 +69,12 @@ describe('storage access', () => {
 
   it('returns a fresh object, so callers cannot change the defaults', () => {
     const a = loadPanels(null);
-    a.board = false;
-    expect(DEFAULT_PANELS.board).toBe(true);
+    a.ticker = false;
+    expect(DEFAULT_PANELS.ticker).toBe(true);
   });
 });
 
 describe('usePanels store', () => {
-  it('shows and hides the observatory panel like the others', () => {
-    const { setPanel } = usePanels.getState();
-    setPanel('observatories', false);
-    expect(usePanels.getState().visible.observatories).toBe(false);
-    setPanel('observatories', true);
-    expect(usePanels.getState().visible).toEqual(DEFAULT_PANELS);
-  });
-
   it('toggles and sets a panel (storage is absent in node, so only memory changes)', () => {
     const { setPanel, togglePanel } = usePanels.getState();
     expect(usePanels.getState().visible.ticker).toBe(true);

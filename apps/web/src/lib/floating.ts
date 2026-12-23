@@ -137,6 +137,11 @@ export function focusFloatWindow(list: FloatWindow[], url: string): FloatWindow[
   return list.map((f) => (f.url === url ? { ...f, z } : f));
 }
 
+/** The windows that were brought forward between two lists, the frontmost last. */
+export function raisedWindows(before: readonly FloatWindow[], after: readonly FloatWindow[]): string[] {
+  return after.filter((f) => before.some((b) => b.url === f.url && f.z > b.z)).sort((a, b) => a.z - b.z).map((f) => f.url);
+}
+
 /** Room for one more stream window? */
 export const canOpenStream = (list: readonly FloatWindow[]): boolean => list.length < MAX_FLOATS;
 
@@ -146,7 +151,11 @@ export const canOpenStream = (list: readonly FloatWindow[]): boolean => list.len
  */
 export function openFloatWindow(list: FloatWindow[], url: string, title: string, vp: Viewport): FloatWindow[] {
   if (!isFloatableUrl(url)) return list;
-  if (list.some((f) => f.url === url)) return focusFloatWindow(list, url);
+  // asked for again: a new z even when it is the top stream already, for a panel may lie over it (state/workspace.ts follows z)
+  if (list.some((f) => f.url === url)) {
+    const z = nextZ(list);
+    return list.map((f) => (f.url === url ? { ...f, z } : f));
+  }
   if (!canOpenStream(list)) return list;
   const rect = defaultRect(vp, list.length);
   return [...list, { url, title: title.slice(0, 200) || 'Live stream', ...rect, z: nextZ(list) }];

@@ -4,7 +4,7 @@ import { NO_FOCUS, NO_QUERY, classify, isDrawn, termFromWord, termWord, textOf, 
 import { rankEntities, searchHitOf } from '../src/lib/filters';
 import {
   afterPick, isImeKey, isSearching, moveHighlight, pendingQuery, pickedResult, searchKeyAction, searchRows, searchSource, searchTagTerms, searchTextOf,
-  KEEP_SEARCH_AFTER_PICK,
+  KEEP_SEARCH_AFTER_PICK, takeEnter,
 } from '../src/lib/search-pending';
 
 const rec = (id: string, name: string, kind: string, group: string, bodyId = 'EARTH'): EntityRecord => ({ id, name, kind, group, aliases: {}, bodyId, updatedAt: 0 });
@@ -168,5 +168,20 @@ describe('keys in the search field', () => {
     expect(isImeKey('a', true, 229)).toBe(false);
     expect(k('Tab', { ime: true, suggestOpen: true })).toBe('ignore');
     expect(k('Escape', { ime: true, input: 'x' })).toBe('ignore');
+  });
+});
+
+describe('Enter on a search result', () => {
+  const calls: string[] = [];
+  const field = { blur: () => calls.push('blur') };
+  const pick = (id: string) => calls.push(`pick ${id}`);
+  it('picks it and lets go of the field', () => {
+    takeEnter('iss', pick, field);
+    expect(calls).toEqual(['pick iss', 'blur']);
+  });
+  it('keeps the field when there is nothing to pick', () => {
+    calls.length = 0;
+    takeEnter(undefined, pick, field);
+    expect(calls).toEqual([]);
   });
 });

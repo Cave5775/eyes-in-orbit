@@ -15,6 +15,7 @@ function fakeCamera(over: Partial<CameraCommands> = {}) {
     lookFrom: (id) => { calls.push(`look ${id}`); return true; },
     leaveFirstPerson: () => { calls.push('leave'); },
     firstPersonPose: () => null, setFirstPersonLook: () => {}, setPaused: () => {}, setFirstPersonHold: () => {},
+    intro: () => {}, earthDisc: () => null, placeEarth: () => {}, earthDrawn: () => true,
     ...over,
   };
   return { cam, calls };

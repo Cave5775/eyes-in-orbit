@@ -1,11 +1,34 @@
 /* ---- skins ----
-   `classic` is styles.css as it stands. Every other skin is the `data-skin` attribute on <html> plus the overrides below:
+   `orbit` is styles.css as it stands. Every other skin is the `data-skin` attribute on <html> plus the overrides below:
    first the tokens (colours, type, radii, shadows), then the few rules that need more than a token. Components know nothing
    about skins. Rules for this file:
    - never touch `--c-*` (the nine category colours are shared: they are read by the scene, the lists and the legend, and
      test/skin.test.ts checks them against every skin's background), nor the feed states `--ok`, `--warn`, `--bad`, `--orange`;
    - a skin's `--bg` and `--panel` must keep the category colours at 4.5:1 (the same test);
-   - keep the layout: sizes and spacing stay in styles.css so the three skins differ in look, not in what fits. */
+   - keep the layout: sizes and spacing stay in styles.css so the skins differ in look, not in what fits. */
+
+/* ======== classic: the graphite and ink the app had before it was rebuilt ======== */
+:root[data-skin='classic'] {
+  --void: #040506;
+  --hull: #0d0e10;
+  --hull-2: #16181b;
+  --rule: #25282c;
+  --rule-2: #363a3f;
+  --ink: #e6e3dc;
+  --ink-2: #9b9d98;
+  --ink-3: #7d807b;
+  --ink-rgb: 230, 227, 220;
+  --void-rgb: 4, 5, 6;
+  --hull-rgb: 13, 14, 16;
+  --bg: #040506;
+  --panel: #0d0e10;
+  --on-bg: #e6e3dc;
+  --on-fg: #040506;
+  --sel: #e6e3dc;
+  --r-1: 2px;
+  --r-2: 3px;
+  --r-win: 3px;
+}
 
 /* ======== terminal: monospace on near-black with an amber cursor, square corners, 1 px rules, no shadows ======== */
 :root[data-skin='terminal'] {
@@ -32,6 +55,7 @@
   --wide: 100%;
   --r-1: 0;
   --r-2: 0;
+  --r-win: 0;
   --r-pill: 0;
   --r-pill-s: 0;
   --r-switch: 0;
@@ -65,11 +89,14 @@
 [data-skin='terminal'] .panel-head { font-weight: 700; font-size: 12.5px; }
 [data-skin='terminal'] .key, [data-skin='terminal'] .btn { font-weight: 400; letter-spacing: 0; font-size: 11px; }
 /* a monospace face is wider than the condensed sans the top bar was sized for: shed its optional pieces one step earlier */
+/* menu tiles: the monospace face is wide, and focus keeps the skin's dashes */
+[data-skin='terminal'] .tile-name { font-size: 9.5px; font-weight: 400; letter-spacing: -0.03em; }
+[data-skin='terminal'] .tile input:focus-visible + .tile-face { outline: 2px dashed var(--accent); }
 [data-skin='terminal'] .utc-time { font-size: 20px; }
-[data-skin='terminal'] .topbar { gap: 12px; }
+[data-skin='terminal'] .timebar { gap: 12px; }
 @media (max-width: 1280px) {
-  [data-skin='terminal'] .ds-btn-state, [data-skin='terminal'] .utc-date, [data-skin='terminal'] .transport .mode, [data-skin='terminal'] .key kbd { display: none; }
-  [data-skin='terminal'] .topbar { gap: 8px; padding: 0 8px; }
+  [data-skin='terminal'] .ds-btn-state, [data-skin='terminal'] .transport .mode, [data-skin='terminal'] .key kbd { display: none; }
+  [data-skin='terminal'] .timebar { gap: 8px; }
   [data-skin='terminal'] .offset-t, [data-skin='terminal'] .utc-zone { display: none; }
   [data-skin='terminal'] .transport .key, [data-skin='terminal'] .speeds .key { padding: 0 6px; }
 }
@@ -105,6 +132,7 @@
   --sel: var(--sig);
   --r-1: 1px;
   --r-2: 1px;
+  --r-win: 0;
   --r-pill: 2px;
   --r-pill-s: 2px;
   --r-switch: 2px;
@@ -117,7 +145,7 @@
 [data-skin='mission'] :focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
 
 /* stamped capitals for every heading and every key */
-[data-skin='mission'] :is(.panel-head, .pop-title, .menu-group legend, .section-title, .ds-sub, .watch-label, .ticker-label, .tab) {
+[data-skin='mission'] :is(.panel-head, .pop-title, .menu-group legend, .section-title, .ds-sub, .watch-label, .tab) {
   text-transform: uppercase; letter-spacing: 0.1em; font-weight: 800; font-stretch: 66%;
 }
 [data-skin='mission'] .panel-head { font-size: 12.5px; }
@@ -131,12 +159,11 @@
   padding-left: 16px; border-bottom: 3px double var(--rule-2);
   background: linear-gradient(var(--sig), var(--sig)) left center / 5px 18px no-repeat, var(--panel);
 }
-[data-skin='mission'] .topbar { border-bottom: 3px double var(--rule-2); }
 [data-skin='mission'] .ds-status { border-bottom: 3px double var(--rule-2); }
 
 /* the brand is a cream label plate, the time zone a vermilion one */
 [data-skin='mission'] .brand { background: var(--ink); color: var(--void); padding: 3px 8px 3px 6px; border-radius: 1px; }
-@media (max-width: 1100px) { [data-skin='mission'] .topbar { gap: 8px; padding: 0 8px; } [data-skin='mission'] .ds-btn-state { display: none; } }
+@media (max-width: 1100px) { [data-skin='mission'] .ds-btn-state { display: none; } }
 [data-skin='mission'] .brand-text { font-weight: 800; font-stretch: 66%; font-size: 14px; letter-spacing: 0.16em; text-transform: uppercase; }
 [data-skin='mission'] .utc-time { font-weight: 700; font-stretch: 78%; letter-spacing: 0.02em; }
 [data-skin='mission'] .utc-zone { background: var(--sig); color: var(--on-fg); padding: 1px 5px; border-radius: 1px; letter-spacing: 0.14em; font-weight: 800; font-stretch: 75%; }
@@ -145,13 +172,9 @@
 [data-skin='mission'] .cd, [data-skin='mission'] .countdown { font-weight: 600; }
 
 /* popovers and floating windows carry a vermilion header edge */
-[data-skin='mission'] .popover { border-top: 4px solid var(--sig); }
+[data-skin='mission'] :is(.popover, .hint:not(.empty)) { border-top: 4px solid var(--sig); }
 [data-skin='mission'] .ds-foot { background: var(--hull-2); }
-[data-skin='mission'] .float-head { border-bottom: 2px solid var(--sig); }
-[data-skin='mission'] .float-win.mini .float-head { border-bottom: 0; }
-[data-skin='mission'] .ticker-label { background: var(--sig); color: var(--on-fg); border-right: 0; }
-[data-skin='mission'] .ticker { border-top: 3px double var(--rule-2); }
-[data-skin='mission'] .bottom { border-top: 3px double var(--rule-2); }
+[data-skin='mission'] .win[data-dock='free'] .panel-head { border-bottom: 2px solid var(--sig); }
 [data-skin='mission'] .chip.on small { color: color-mix(in srgb, var(--on-fg) 70%, transparent); }
 [data-skin='mission'] .menu-row { border-top-style: dotted; border-top-color: var(--rule-2); }
 [data-skin='mission'] .kv dt, [data-skin='mission'] .ds-kv dt { color: var(--ink-2); }
@@ -176,30 +199,20 @@
     radial-gradient(circle at 20% 30%, rgba(255, 255, 255, 0.05) 0 1px, transparent 1.5px) 0 0 / 7px 7px,
     radial-gradient(circle at 70% 75%, rgba(0, 0, 0, 0.28) 0 1px, transparent 1.5px) 0 0 / 5px 5px;
   --brushed: repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0 1px, rgba(0, 0, 0, 0.05) 1px 2px);
-  --screw:
-    radial-gradient(circle at 36% 34%, #8d9aa3 0 1px, transparent 2px),
-    radial-gradient(circle, #46535c 0 3px, #11181d 3.6px, transparent 4.2px);
+  --screw: radial-gradient(circle, #7a8790 0 0.8px, #46535c 1.6px 3px, #11181d 3.6px, transparent 4.2px); /* one layer: it is placed where it is used */
 }
-[data-skin='mission'] .app { background: var(--fr) var(--speckle); }
 
 /* panels: chamfered corners, a bevelled edge, four screws */
-[data-skin='mission'] .panel,
-[data-skin='mission'] .topbar,
-[data-skin='mission'] .bottom,
-[data-skin='mission'] .ticker {
+[data-skin='mission'] .win-in {
   clip-path: polygon(calc(var(--g) + var(--ch)) var(--g), calc(100% - var(--g) - var(--ch)) var(--g), calc(100% - var(--g)) calc(var(--g) + var(--ch)), calc(100% - var(--g)) calc(100% - var(--g) - var(--ch)), calc(100% - var(--g) - var(--ch)) calc(100% - var(--g)), calc(var(--g) + var(--ch)) calc(100% - var(--g)), var(--g) calc(100% - var(--g) - var(--ch)), var(--g) calc(var(--g) + var(--ch)));
 }
-[data-skin='mission'] .topbar { --ch: 8px; }
-/* the top bar hosts the View / Data streams popovers, which hang below it: its clip keeps the top chamfers and lets the bottom run on */
-[data-skin='mission'] .topbar { position: relative; z-index: 30; clip-path: polygon(calc(var(--g) + var(--ch)) var(--g), calc(100% - var(--g) - var(--ch)) var(--g), calc(100% - var(--g)) calc(var(--g) + var(--ch)), calc(100% - var(--g)) 900px, var(--g) 900px, var(--g) calc(var(--g) + var(--ch))); }
-[data-skin='mission'] .ticker { --ch: 7px; }
-[data-skin='mission'] .panel { position: relative; box-shadow: inset 0 0 0 1px var(--fr-hi), inset 0 2px 0 rgba(255, 255, 255, 0.04); border: 0; }
-[data-skin='mission'] .bottom { position: relative; box-shadow: inset 0 0 0 1px var(--fr-hi); border-top: 0; }
-[data-skin='mission'] .panel::after, [data-skin='mission'] .bottom::after {
-  content: ''; position: absolute; inset: 0; z-index: 3; pointer-events: none; opacity: 0.9;
-  background: var(--screw) left 6px top 6px / 9px 9px no-repeat, var(--screw) right 6px top 6px / 9px 9px no-repeat,
-    var(--screw) left 6px bottom 6px / 9px 9px no-repeat, var(--screw) right 6px bottom 6px / 9px 9px no-repeat;
+[data-skin='mission'] .win-in { --g: 0px; background: var(--fr) var(--speckle); padding: 3px; }
+[data-skin='mission'] .win-in::after {
+  z-index: 3; box-shadow: inset 0 0 0 1px var(--fr-hi), inset 0 2px 0 rgba(255, 255, 255, 0.04); opacity: 0.9;
+  background: var(--screw) left 7px bottom 7px / 9px 9px no-repeat, var(--screw) right 7px bottom 7px / 9px 9px no-repeat;
 }
+[data-skin='mission'] .win.folded .win-in::after { background: none; }
+[data-skin='mission'] .win.dragging .win-in::after { box-shadow: inset 0 0 0 2px var(--sig); }
 
 /* engraved label plates for panel heads: brushed metal, a brass edge, text cut into it */
 [data-skin='mission'] .panel-head {
@@ -210,18 +223,19 @@
   border-bottom: 3px double var(--rule-2);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), inset 0 -1px 0 var(--brass);
   text-shadow: 0 1px 0 rgba(0, 0, 0, 0.9), 0 -1px 0 rgba(255, 255, 255, 0.1);
-  padding-left: 22px; padding-right: 20px;
+  padding-left: 18px; padding-right: 8px;
 }
-[data-skin='mission'] .panel-head > .mono { text-shadow: none; }
-[data-skin='mission'] .topbar {
+[data-skin='mission'] .panel-head-main > .mono { text-shadow: none; }
+[data-skin='mission'] :is(.topbar::before, .timebar) {
   background: var(--brushed), linear-gradient(180deg, #14263b, #091524);
-  border-bottom: 1px solid var(--brass); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  padding-left: 20px; padding-right: 18px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
+[data-skin='mission'] .topbar::before { bottom: 0; border-bottom: 1px solid var(--brass); }
+@media (min-width: 561px) and (max-width: 1100px) {
+  [data-skin='mission'] .topbar .topbar-mid:has(.ticker) { background: var(--brushed), #091524; border-bottom-color: var(--brass); }
+}
+[data-skin='mission'] .timebar { border-top: 1px solid var(--brass); }
 [data-skin='mission'] .ds-status { border-bottom: 1px solid var(--brass); }
-[data-skin='mission'] .ticker { background: var(--brushed), #08111d; border-top: 0; }
-/* the ticker label is a right-pointing flag */
-[data-skin='mission'] .ticker-label { clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 0 100%); padding-right: 18px; padding-left: 16px; }
 /* the brand: a notched cream plate */
 [data-skin='mission'] .brand {
   background: linear-gradient(180deg, #fbf3dc, #e3d6b4);
@@ -229,7 +243,6 @@
 }
 
 @media (max-width: 1100px) {
-  [data-skin='mission'] .topbar { padding-left: 10px; padding-right: 8px; gap: 6px; }
   [data-skin='mission'] .utc-time { padding: 0 4px; font-stretch: 70%; box-shadow: inset 0 2px 6px #000, 0 0 0 1px var(--brass); }
   [data-skin='mission'] .brand { padding-right: 6px; }
 }
@@ -272,6 +285,18 @@
 [data-skin='mission'] .switch::after { background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(0, 0, 0, 0.25)); box-shadow: 0 1px 2px #000; }
 [data-skin='mission'] .switch:checked { box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.5), 0 0 8px rgba(242, 98, 42, 0.6), 0 0 0 1px var(--brass); }
 
+/* menu tiles: the same bakelite as the keys; the cap is the lamp that lights */
+[data-skin='mission'] .tile-face { background: linear-gradient(180deg, #1c2a39, #111b28 60%, #0d1621); border-color: #3a5068 #2a3b4d #1a2531 #2f455b; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 2px 0 #04080d; }
+[data-skin='mission'] .tile-name { text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; font-stretch: 68%; font-size: 10.5px; }
+[data-skin='mission'] .tile-cap { background: #070d15; box-shadow: inset 0 2px 4px #000; }
+[data-skin='mission'] .tile input:checked + .tile-face .tile-cap { background: radial-gradient(ellipse at 50% 30%, #ff8a4f, var(--sig) 60%, #c1431a); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 0 10px rgba(242, 98, 42, 0.6); }
+[data-skin='mission'] .tile input:focus-visible + .tile-face { outline-color: var(--teal); }
+[data-skin='mission'] .tile.choice input:checked + .tile-face { border-color: var(--sig); box-shadow: inset 0 0 0 1px var(--sig), 0 2px 0 #04080d; }
+[data-skin='mission'] .tile.choice input:checked + .tile-face .tile-cap:has(.skin-prev), [data-skin='mission'] .tile-cap:has(.skin-prev) { background: none; box-shadow: none; }
+[data-skin='mission'] .tiles.segments { background: #070d15; box-shadow: inset 0 2px 4px #000; }
+[data-skin='mission'] .segments .tile-face { background: none; box-shadow: none; }
+[data-skin='mission'] .segments .tile.choice input:checked + .tile-face { background: radial-gradient(ellipse at 50% 30%, #ff8a4f, var(--sig) 60%, #c1431a); box-shadow: 0 0 10px rgba(242, 98, 42, 0.5); }
+
 /* indicator lamps: a glass dome with a highlight inside a dark bezel */
 [data-skin='mission'] :is(.dot, .live-dot) {
   background-image: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.75) 0 12%, transparent 48%);
@@ -285,14 +310,12 @@
 [data-skin='mission'] .card.sel { border-top-color: var(--sig); box-shadow: inset 0 3px 10px -4px rgba(242, 98, 42, 0.5); }
 [data-skin='mission'] .tab.on { text-shadow: 0 0 8px rgba(242, 98, 42, 0.6); }
 
-/* popovers and floating windows: a brass hairline */
-[data-skin='mission'] .popover, [data-skin='mission'] .float-win { box-shadow: 0 0 0 1px var(--brass), var(--shadow-pop); background-image: var(--brushed); }
+/* popovers: a brass hairline */
+[data-skin='mission'] :is(.popover, .hint:not(.empty)) { box-shadow: 0 0 0 1px var(--brass), var(--shadow-pop); background-image: var(--brushed); }
 
 /* ---- the 3D view: CRT bezel, drawing-sheet ruler and registration marks, scanlines, vignette, glare, roll bar ---- */
-[data-skin='mission'] .scene { border-radius: 18px; }
 [data-skin='mission'] .scene::before {
-  content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; border-radius: 18px;
-  border: 5px solid #0b1118;
+  content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; top: calc(var(--top-h) + var(--ticker-h, 0px)); bottom: var(--time-h);
   box-shadow: inset 0 0 0 1px #000, inset 0 0 60px 6px rgba(0, 0, 0, 0.7);
   background:
     repeating-linear-gradient(90deg, var(--mk) 0 1px, transparent 1px 60px) 0 0 / 100% 10px no-repeat,

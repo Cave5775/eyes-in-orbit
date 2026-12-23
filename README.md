@@ -11,10 +11,12 @@ A mission control for spaceflight that runs in the browser. It pulls public feed
 - **Visit other worlds**: landers, rovers and the Ingenuity helicopter stand on the Moon, Mars and Titan at their cited coordinates (Apollo to Chang'e and Chandrayaan-3, Viking to Perseverance); Curiosity and Perseverance follow NASA's waypoint data.
 - **Follow anything**: click an object to see its telemetry, launch info, livestream, news and a Wikipedia summary, and let the camera follow it.
 - **Look through a telescope**: the Observatories panel lists space telescopes and ground sites. The Sky view turns the scene into a sky survey (Aladin Lite) seen from there, with the planets marked and archive images from Hubble and JWST.
-- **Watch launches**: a launch board with live countdowns, livestreams in pop-out windows, and modeled ascent paths for Falcon 9 and Electron.
+- **Watch launches**: a launch board with live countdowns, livestreams in windows you can dock or float, and modeled ascent paths for Falcon 9 and Electron.
 - **Control time**: live, pause, rewind, speed up to x600, or jump to any offset from now.
 - **Track the ISS**: live position and solar array angles on a 3D model.
-- **Pick a look**: three skins (Classic, Terminal and a 1960s mission-control console) in Settings.
+- **Pick a look**: four skins (Orbit, Classic, Terminal and a 1960s mission-control console) in Settings.
+- **Arrange it your way**: every panel and stream window can be docked left, right or along the bottom, floated, folded or closed. The Layout menu has ready-made arrangements and keeps your own, and the globe moves into the part of the screen that is left.
+- **Learn as you go**: no tour. A one-line hint now and then about what you are doing, each shown once; switch them off or bring them back in Settings.
 - **Work offline**: data cached in the browser keeps working without a network, and `?mock=1` runs the app on synthetic data.
 
 ## Quick start
@@ -47,8 +49,12 @@ API keys (Space-Track, Launch Library, ESA DISCOS) are entered in the app and st
 | `F` | Frame the selection |
 | `S` | Toggle the surface-aligned view |
 | `Esc` | Deselect and return to Earth view |
-| View menu (top bar) | Labels, shading, highlight, scope, legend and which panels are shown |
-| Settings (top bar gear) | Skin, close-up imagery, surface view default, YouTube controls, panel sizes, restore defaults |
+| Drag a title bar | Move a panel: drop it on a side to dock it, over the globe to float it |
+| Drag the timeline (bottom) / wheel on it | Move through time / zoom the scale; click a launch flag to go to that launch |
+| `Z` | Put the panels away, and bring them back |
+| Layout menu (top bar) | Ready-made layouts, save your own |
+| View menu (top bar) | Tiles: labels, shading, legend, headlines, what is drawn and which panels are shown |
+| Settings (top bar gear) | Skin, close-up imagery, opening animation, surface view default, sky view transition, YouTube controls, layout reset, hints (on or off, show again), restore defaults |
 | `H` or `?` | Show all controls in the app |
 
 ## Where the data comes from

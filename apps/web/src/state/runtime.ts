@@ -42,6 +42,14 @@ export interface CameraCommands {
   setPaused(on: boolean): void;
   /** hold the first-person view while the Sky view is entering or on: a selection neither ends it nor flies the camera; releasing leaves a consistent state (`SceneController.setFirstPersonHold`) */
   setFirstPersonHold(on: boolean): void;
+  /** the opening turn of the Earth into the default view (ui/Boot.tsx) */
+  intro(): void;
+  /** where the Earth's disc is on the canvas, CSS px; null when it is not what the camera shows from afar */
+  earthDisc(): { x: number; y: number; r: number } | null;
+  /** draw the scene small (or large) so that the Earth's disc sits at `at`, window px (ui/Boot.tsx); null, or no disc: as it is */
+  placeEarth(at: { x: number; y: number; r: number } | null): void;
+  /** the Earth has its map (at least the first-run preview) */
+  earthDrawn(): boolean;
 }
 
 /** Make sure the record has a live provider on the main thread (the scene does this too; panels must not race it). */

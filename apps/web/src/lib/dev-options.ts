@@ -15,8 +15,14 @@ export type DevValues = Record<string, DevValue>;
 /** localStorage key: one JSON object holding every option that differs from its default, so there is a single stored format. */
 export const DEV_OPTIONS_KEY = 'eio.dev.v1';
 
+/** The readouts under the scene that are about the program, not the sky (ui/SceneView.tsx). */
+export const TECH_READOUTS = 'hud.technical';
+
 /** Every developer option. Features append their definitions here. */
-export const DEV_OPTIONS: readonly DevOptionDef[] = [...SMOOTH_OPTIONS];
+export const DEV_OPTIONS: readonly DevOptionDef[] = [
+  { id: TECH_READOUTS, label: 'Technical readouts', hint: 'Frame rate, propagated objects and close-up tiles, under the scene', type: 'toggle', default: false },
+  ...SMOOTH_OPTIONS,
+];
 
 /** Minimal slice of the Web Storage interface. */
 export interface DevStorage {

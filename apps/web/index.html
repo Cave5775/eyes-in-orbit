@@ -6,10 +6,11 @@
     <meta name="color-scheme" content="dark" />
     <script>
       // the remembered skin, before the first paint (lib/skin.ts is the parser; test/skin.test.ts keeps this list in step)
-      try { var s = localStorage.getItem('eio.skin'); document.documentElement.setAttribute('data-skin', s === 'terminal' || s === 'mission' ? s : 'classic'); } catch (e) { document.documentElement.setAttribute('data-skin', 'classic'); }
+      try { var s = localStorage.getItem('eio.skin'); document.documentElement.setAttribute('data-skin', s === 'classic' || s === 'terminal' || s === 'mission' ? s : 'orbit'); } catch (e) { document.documentElement.setAttribute('data-skin', 'orbit'); }
     </script>
+    <style>html { background: #010103; }</style>
     <title>EyesInOrbit</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%234fb3d9' stroke-width='1.5'/%3E%3Ccircle cx='8' cy='8' r='2' fill='%234fb3d9'/%3E%3C/svg%3E" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%234fb3d9' stroke-width='1.5'/%3E%3Cpath d='M3.7 8Q8 2.8 12.3 8Q8 13.2 3.7 8ZM8 6.7a1.3 1.3 0 1 0 0 2.6a1.3 1.3 0 1 0 0 -2.6Z' fill='%234fb3d9' fill-rule='evenodd'/%3E%3C/svg%3E" />
   </head>
   <body>
     <div id="root"></div>

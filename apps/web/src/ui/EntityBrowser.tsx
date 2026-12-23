@@ -8,7 +8,7 @@ import { listComparator, loadSortMode, saveSortMode, SORT_MODES, parseSortMode, 
 import { colorKeyOf, kindLabel } from '../lib/entity';
 import { browseOrder, facetCounts, searchHitOf, type SearchHit } from '../lib/filters';
 import {
-  afterPick, isImeKey, isSearching, moveHighlight, pendingQuery, pickedResult, searchKeyAction, searchRows, searchSource, searchTagTerms, searchTextOf,
+  afterPick, isImeKey, isSearching, moveHighlight, pendingQuery, pickedResult, searchKeyAction, searchRows, searchSource, searchTagTerms, searchTextOf, takeEnter,
 } from '../lib/search-pending';
 import { SERVER_SEARCH_MIN } from '../lib/text-match';
 import { typeOf } from '../lib/view-class';
@@ -21,11 +21,12 @@ import {
   acceptTag, activeTag, backspaceRemovesChip, suggestTags, type TagKey, type TagSuggestion,
 } from '../lib/search-tags';
 import { perf } from '../lib/perf';
-import { focusesSearch } from '../lib/focus-search';
+import { focusesSearch, onScreen } from '../lib/focus-search';
 import { skyCoversScene } from '../lib/sky-mode';
 import { clock, ensureInGraph, graph, runtime } from '../state/runtime';
 import { useStore } from '../state/store';
 import { useView } from '../state/view';
+import { PanelHead } from './PanelHead';
 import { VirtualList, type VirtualListHandle } from './VirtualList';
 
 const ROW_H = 28;
@@ -95,7 +96,6 @@ export function EntityBrowser() {
   const [dismissed, setDismissed] = useState(false);
   const [sel, setSel] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const panelRef = useRef<HTMLElement>(null);
   /** bumped when the main-thread graph gained the records a distance sort reads, so the sort is taken again */
   const [graphTick, setGraphTick] = useState(0);
   /** explicit open / closed choices of tree nodes by row key; they win over the defaults (see buildTreeRows) */
@@ -121,11 +121,10 @@ export function EntityBrowser() {
   // Enter (nothing else wants it: not in a field, a row, a button or a link; not in the Sky view) goes to the search field
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      const panel = panelRef.current;
       const ctx = {
         skyCovers: skyCoversScene(useView.getState().sky.phase),
         // the panel is not on screen, or a popover / menu / dialog (Settings, View, Data streams, scene help, the pick list) is open
-        panelHidden: !panel || panel.getClientRects().length === 0,
+        panelHidden: !onScreen(inputRef.current),
         popoverOpen: !!document.querySelector('.popover, [aria-modal="true"]'),
       };
       if (!focusesSearch(e, ctx)) return;
@@ -396,10 +395,8 @@ export function EntityBrowser() {
       // still awaited (a server-ranked catalogue) the Enter waits for it: it takes that text's first result, never an older text's
       e.preventDefault();
       setSearchText(typed);
-      if (source.ready) {
-        const id = pickedResult(searchList, searchResults, hi);
-        if (id) pickResult(id);
-      } else setEnterFor(typed);
+      if (source.ready) takeEnter(pickedResult(searchList, searchResults, hi), pickResult, inputRef.current);
+      else setEnterFor(typed);
     } else if (e.key === 'Backspace' && backspaceRemovesChip(input, e.currentTarget.selectionStart, e.currentTarget.selectionEnd, chips.length)) {
       // nothing in front of the caret to delete: the chip before the field goes (the typed text stays)
       e.preventDefault();
@@ -411,8 +408,7 @@ export function EntityBrowser() {
   useEffect(() => {
     if (enterFor === null || enterFor !== typed || !source.ready) return;
     setEnterFor(null);
-    const id = pickedResult(searchList, searchResults, -1);
-    if (id) pickResult(id);
+    takeEnter(pickedResult(searchList, searchResults, -1), pickResult, inputRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the arrival of the results matters
   }, [enterFor, source.ready, searchResults]);
   /** CLEAR: the applied chips and text and the typed search; the hidden groups stay (SHOW ALL) */
@@ -514,8 +510,8 @@ export function EntityBrowser() {
   };
 
   return (
-    <aside className="panel left" ref={panelRef}>
-      <div className="panel-head">
+    <aside className="panel objects">
+      <PanelHead>
         <span>Objects</span>
         <select
           className="sort-select" value={sort} aria-label="Sort the list within each group" title="Sort the list within each group"
@@ -523,7 +519,7 @@ export function EntityBrowser() {
           {SORT_MODES.map((m) => <option key={m.id} value={m.id} title={m.hint}>{m.id === 'default' ? 'Sort' : m.label}</option>)}
         </select>
         <span className="mono dim">{(searching ? searchResults : rows).length.toLocaleString('en-US')}{query.terms.length || searching ? '' : ` / ${entities.size.toLocaleString('en-US')}`}</span>
-      </div>
+      </PanelHead>
       <div className="search">
         <div className="search-box" onClick={() => inputRef.current?.focus()}>
           {chips.map(chipView)}
@@ -601,6 +597,9 @@ export function EntityBrowser() {
           {(filtering || input !== '') && <button className="chip clear" onClick={clearAll} title="Clear the search: the chips and the typed text (hidden groups stay)">Clear</button>}
         </div>
       </div>
+      {searching && source.ready && searchList.length > 0 && (
+        <div className="search-hint"><kbd>Enter</kbd> selects the marked or best match. Filter shows only the matches on the globe.</div>
+      )}
       {searching ? (
         !source.ready ? (
           <div className="empty">Searching…</div>

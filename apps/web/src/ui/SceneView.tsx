@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { sourceLabel } from '../lib/arrays';
 import { fmtDist, fmtPathWindow } from '../lib/format';
+import { TECH_READOUTS } from '../lib/dev-options';
 import { firstPersonReadout } from '../lib/first-person';
 import { CATEGORIES } from '../lib/browser-ui';
 import { colorKeyOf, kindLabel } from '../lib/entity';
@@ -20,10 +21,12 @@ import { hasTraverse } from '@eio/core';
 import { traverseRetryMs } from '../lib/traverse';
 import { clock, runtime, type CameraCommands } from '../state/runtime';
 import { jumpToSimTime } from '../state/seek';
+import { useDevOptions } from '../state/dev-options';
 import { leaveSkyView } from '../state/sky-flow';
 import { useSkin } from '../state/skin';
 import { useStore } from '../state/store';
 import { useView } from '../state/view';
+import { useWorkspace } from '../state/workspace';
 import { useMinorPlanetStatus } from '../state/minor-planet-status';
 import { FrameBar } from './FrameBar';
 import { PickPopup, type PickItem } from './PickPopup';
@@ -50,8 +53,11 @@ const HELP: [string, string][] = [
   ['Close-up', 'The close view of the selection. Objects with a 3D model (ISS, launch boosters, one Starlink) turn from a point into the true-size model once the camera is within its distance (ISS 45 km, booster 12 km, satellite 6 km; the point stays until the model is bigger than it); F or Close-up on such a selection flies to it. A lander, rover or aircraft on the Moon, Mars or Titan: the camera flies to 4 km over the site, 45 degrees over the horizon on the Sun side, looking down at it; for Curiosity and Perseverance the view is widened to hold the whole traverse, which is drawn on the surface (every localization NASA has published, ending at the rover) whenever the rover is selected'],
   ['View: Labels', 'Names next to objects, on by default and remembered. The Sun, planets and moons are named when zoomed out (the name fades as the body fills the view); the selection is always named. With a search on (text or tags), the satellites it lets through are named too (at most 48 labels, the ones nearest the screen centre first, overlapping ones left out); objects behind a body are not named'],
   ['View: Highlight', 'Dims everything but the selection, the objects related to it and what the search matches (smaller, fainter points) instead of hiding what the search leaves out. Hidden groups stay hidden. Off by default, remembered'],
-  ['View menu (top bar)', 'Labels, highlight, scope (draw everything, or only what is near the camera focus) and the colour legend; and show or hide the launch board, the observatories, the news ticker and the colour legend (the Data streams button next to it opens the feed list and the DSN table); a hidden panel gives its space back to the globe and the choice is remembered'],
-  ['Settings (top bar, gear)', 'Set-and-forget choices: close-up Earth imagery, the surface view by default near the Earth, YouTube\'s own player controls, panel sizes back to their defaults, and restore all of these'],
+  ['Move a panel', 'Drag its title bar: to the left, right or bottom of the window it docks (the other panels show where it will go), anywhere else it floats. Hold Shift to keep it floating. Double-click the title bar to fold it. Drag the gaps between panels to resize. The dots in the title bar do the same without dragging. Video windows dock the same way'],
+  ['Layout (top bar)', 'Ready-made arrangements and the ones you save. Z puts every panel away and back'],
+  ['Time bar (bottom)', 'Drag the timeline to move through time, wheel over it to zoom, click a launch on it to go to its liftoff. Left and Right move it from the keyboard'],
+  ['View menu (top bar)', 'Labels, highlight, scope (draw everything, or only what is near the camera focus) and the colour legend; and which panels are open (the Data streams button next to it opens the feed list and the DSN table)'],
+  ['Settings (top bar, gear)', 'Set-and-forget choices: the look, close-up Earth imagery, the opening animation, the surface view by default near the Earth, YouTube\'s own player controls, the panel layout back to its default, and restore all of these'],
   ['H', 'Show / hide this help'],
 ];
 
@@ -85,7 +91,9 @@ export function SceneView() {
     useStore.getState().selectObject(id);
   }, []);
   const highlightPick = useCallback((id: string | null) => scene.current?.setPreview(id), []);
+  const open = useWorkspace((s) => s.open);
   const showLegend = usePanels((s) => s.visible.legend);
+  const technical = useDevOptions((s) => s.values[TECH_READOUTS] === true);
   const selectedId = useStore((s) => s.selectedId);
 
   // the popup describes where objects were under the cursor: any selection change (a list click, the browser, a hotkey) retires it
@@ -210,6 +218,10 @@ export function SceneView() {
       setFirstPersonLook: (dir, vFov) => ctl.setFirstPersonLook(dir, vFov),
       setPaused: (on) => ctl.setPaused(on),
       setFirstPersonHold: (on) => ctl.setFirstPersonHold(on),
+      intro: () => ctl.intro(),
+      earthDisc: () => ctl.earthDisc(),
+      placeEarth: (at) => ctl.placeEarth(at),
+      earthDrawn: () => ctl.earthBaseMap() !== null,
     };
     runtime.camera = camera;
     if (import.meta.env.DEV) (window as unknown as { __eio?: unknown }).__eio = { ctl, store, runtime, clock, view: useView };
@@ -234,6 +246,10 @@ export function SceneView() {
     });
     ctl.setMinorPlanetState(useMinorPlanetStatus.getState().status.state);
     const unsubMp = useMinorPlanetStatus.subscribe((s, p) => { if (s.status.state !== p.status.state) ctl.setMinorPlanetState(s.status.state); });
+    // the panels lie over the canvas: the camera is composed for what they leave free
+    const w0 = useWorkspace.getState();
+    if (w0.stage) ctl.setStage(w0.stage);
+    const unsubStage = useWorkspace.subscribe((s, p) => { if (s.stage !== p.stage) ctl.setStage(s.stage); });
     const unsubSkin = useSkin.subscribe((s, p) => { if (s.skin !== p.skin) ctl.refreshPalette(); });
     ctl.setEntities(s0.entities);
     ctl.setLaunches(s0.launches);
@@ -276,6 +292,7 @@ export function SceneView() {
       unsubView();
       unsubMp();
       unsubSkin();
+      unsubStage();
       if (runtime.onFitRequest) runtime.onFitRequest = undefined;
       if (runtime.camera === camera) runtime.camera = undefined; // StrictMode remounts: only clear our own
       ctl.dispose();
@@ -311,7 +328,7 @@ export function SceneView() {
   const path = stats?.path;
   const fromFrame = stats && (!stats.frame.isDefault || stats.frame.locked) ? ` from ${stats.frame.label}` : '';
   return (
-    <div className="scene" data-sky={skyPhase}>
+    <div className="scene" data-sky={skyPhase} style={open ? { '--open-l': `${open.x}px`, '--open-t': `${open.y}px`, '--open-r': `calc(100% - ${open.x + open.w}px)`, '--open-b': `calc(100% - ${open.y + open.h}px)` } as CSSProperties : undefined}>
       <div ref={host} className="scene-host" />
       <div ref={labelHost} className="path-labels" />
       <SkyOverlay annotations={<SkyMarkers />} />
@@ -321,7 +338,8 @@ export function SceneView() {
       <div ref={pathDot} className="path-dot" />
       {pick && <PickPopup items={pick.items} more={pick.more} x={pick.x} y={pick.y} onSelect={choosePick} onClose={closePick} onHighlight={highlightPick} />}
       {/* top left: where you are (frame of reference). Top right: the camera. Display settings live in the View menu (top bar),
-          the selection's own camera actions (follow, fit, model) in the selection panel. */}
+          the selection's own camera actions (follow, fit, model) in the selection panel. The controls keep to the part of the scene no panel covers. */}
+      <div className="hud">
       <div className="scene-top">
         <FrameBar />
       </div>
@@ -381,11 +399,13 @@ export function SceneView() {
               >
                 {stats.scope.rendered.toLocaleString('en-US')} of {stats.scope.total.toLocaleString('en-US')} drawn · {scopeLabel(stats.scope.focus, stats.scope.mode)}
               </span>
-              <span title="Satellites propagated with SGP4 in the worker, plus objects propagated on the main thread">
-                {stats.satCount.toLocaleString('en-US')} SGP4, {stats.dynCount} other
-              </span>
-              <span style={{ minWidth: '6ch' }}>{Math.round(stats.fps)} fps</span>
-              {stats.detail && (
+              {technical && (
+                <span title="Satellites propagated with SGP4 in the worker, plus objects propagated on the main thread">
+                  {stats.satCount.toLocaleString('en-US')} SGP4, {stats.dynCount} other
+                </span>
+              )}
+              {technical && <span style={{ minWidth: '6ch' }}>{Math.round(stats.fps)} fps</span>}
+              {technical && stats.detail && (
                 <span className="lit" title="Streamed close-up imagery over the base map: tile level (0.6 km per pixel at 6) and tiles received of the 4 x 4 window. Missing tiles show the base map.">
                   Close-up z{stats.detail.z} {stats.detail.ready}/{stats.detail.total}
                 </span>
@@ -401,6 +421,7 @@ export function SceneView() {
             </>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

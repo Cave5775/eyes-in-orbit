@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   FLOAT_HEAD_PX, MAX_FLOATS, MINI_W, shownRect, dragMiniRect, toggleMinimized, MIN_FLOAT_W, closeFloatWindow, defaultRect, dragRect, fitRect, focusFloatWindow, frameHeight,
-  isFloatableUrl, loadFloats, openFloatWindow, parseFloats, resizeRect, saveFloats, setFloatRect, totalHeight, type FloatWindow,
+  isFloatableUrl, loadFloats, openFloatWindow, parseFloats, raisedWindows, resizeRect, saveFloats, setFloatRect, totalHeight, type FloatWindow,
   type StorageLike,
 } from '../src/lib/floating';
 
@@ -136,6 +136,14 @@ describe('floating windows: open, focus, close, cap', () => {
     list = openFloatWindow(list, A, 'Alpha', VP);
     expect(list.map((f) => f.url)).toEqual([A, B]);
     expect(list[0].z).toBeGreaterThan(list[1].z);
+  });
+
+  it('gives a stream asked for again a new z even on top, and says which were raised', () => {
+    const list = openFloatWindow(openFloatWindow([], A, 'Alpha', VP), B, 'Beta', VP);
+    const again = openFloatWindow(list, B, 'Beta', VP);
+    expect(again[1].z).toBeGreaterThan(list[1].z);
+    expect(raisedWindows(list, again)).toEqual([B]);
+    expect(raisedWindows(list, list)).toEqual([]);
   });
 
   it(`caps at ${MAX_FLOATS} windows`, () => {

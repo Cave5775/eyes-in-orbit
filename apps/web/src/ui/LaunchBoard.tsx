@@ -5,6 +5,7 @@ import { skipTitle } from '../lib/launch-seek';
 import { skipToLaunch } from '../state/seek';
 import { useStore } from '../state/store';
 import { useSimNow } from './hooks';
+import { PanelHead } from './PanelHead';
 
 const KEEP_PAST_MS = 2 * 3_600_000;
 
@@ -18,10 +19,10 @@ export function LaunchBoard() {
 
   return (
     <section className="panel board">
-      <div className="panel-head">
+      <PanelHead>
         <span>Launches</span>
         <span className="mono dim">{board.length} upcoming</span>
-      </div>
+      </PanelHead>
       {board.length === 0 ? (
         <div className="empty">No upcoming launches loaded.</div>
       ) : (
