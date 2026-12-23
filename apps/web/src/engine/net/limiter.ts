@@ -317,7 +317,7 @@ export class Limiter {
       if (backoffFailure) s.consecutiveFailures = (s.consecutiveFailures ?? 0) + 1;
       const stop = lim.failureStop;
       // only answers count (HTTP non-2xx); a flapping network is not the source refusing us
-      if (stop && !input.networkError) {
+      if (stop && !input.networkError && !(status !== undefined && lim.notRefusals?.includes(status))) {
         const recent = [...(s.failures ?? []), now].filter((t) => now - t < stop.windowMs);
         s.failures = recent;
         if (recent.length >= stop.count) {

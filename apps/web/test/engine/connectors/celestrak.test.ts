@@ -3,8 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { launchIdFromCospar } from '@eio/core';
 import { backoffKey, readBackoff } from '../../../src/engine/backoff';
 import { AMATEUR_GROUP, DEBRIS_GROUPS, NAV_GROUPS, OPAQUE_GATE_MS, celestrakUrl, createCelestrak, isOpaqueFailure, normalizeCelestrak, parseOmmJson, satKind } from '../../../src/engine/connectors/celestrak';
+import { createRelay } from '../../../../relay/src/handler';
 import { Http } from '../../../src/engine/http';
-import { Limiter } from '../../../src/engine/net/limiter';
+import { Limiter, limitKey } from '../../../src/engine/net/limiter';
 import { defaultUpstreams, setUpstreams, type UpstreamTable } from '../../../src/engine/net/upstream';
 import { MemoryKv } from '../../../src/engine/store';
 
@@ -454,5 +455,69 @@ describe('celestrak upstream routing', () => {
   it('is called directly when the deployment switches the relay off for it', async () => {
     const seen = await run(defaultUpstreams({ celestrakDirect: true, relayBase: '/relay' }));
     expect(seen.map((s) => s.url)).toEqual([celestrakUrl('stations')]);
+  });
+});
+
+describe('celestrak through the real relay, limiter and http client', () => {
+  const OK = fixture('celestrak-stations.json');
+  async function run(answer: (group: string) => Response, store = new MemoryKv()) {
+    const prev = setUpstreams({ celestrak: { kind: 'relay', base: 'http://app.test/relay' } });
+    try {
+      const asked: string[] = [];
+      let t = Date.now();
+      const now = () => t;
+      const sleep = async (ms: number) => void (t += ms);
+      const relay = createRelay({
+        now, sleep,
+        fetch: async (u) => {
+          const g = new URL(u).searchParams.get('GROUP')!;
+          asked.push(g);
+          return answer(g);
+        },
+      });
+      const limiter = new Limiter(store, { now, sleep });
+      const http = new Http(store, { limiter, fetch: async (u, i) => relay(new Request(String(u), { headers: i?.headers })) });
+      const soft: string[] = [];
+      const ctx = { store, health: {}, log: () => {}, hub: { graph: { size: 0 }, upsert: () => 1 }, softFail: (m: string) => void soft.push(m), cachedFetch: http.cachedFetch.bind(http) };
+      const error = await createCelestrak().run!(ctx as never).then(() => undefined, (e: Error) => e.message);
+      return { asked, soft, error, store, block: (await limiter.state('celestrak')).blockedUntil };
+    } finally {
+      setUpstreams(prev);
+    }
+  }
+  const repeat = (g: string) => new Response(`GP data has not updated since your last successful download of GROUP=${g}.`, { status: 403 });
+
+  it('one group refused as a repeat download does not stop the other ten or block the source', async () => {
+    const r = await run((g) => (g === 'stations' ? repeat(g) : new Response(OK)));
+    expect(r.asked).toHaveLength(11);
+    expect(r.block).toBeUndefined();
+    expect(r.soft).toEqual([expect.stringMatching(/^stations: CelesTrak already sent this group/)]);
+    const gate = (await readBackoff(r.store, 'celestrak:stations'))!;
+    expect(gate.notBefore - Date.now()).toBeLessThanOrEqual(3600_000);
+    expect(await readBackoff(r.store, 'celestrak:starlink')).toBeUndefined();
+  });
+
+  it('every group refused as a repeat download is asked once and sets no 24 h stop', async () => {
+    const r = await run(repeat);
+    expect(r.asked).toHaveLength(11);
+    expect(r.block).toBeUndefined();
+    expect(r.error).toMatch(/already sent this group/);
+  });
+
+  it('an unreachable CelesTrak ends the run after one request with the short gate, not the 24 h stop', async () => {
+    const r = await run(() => { throw new TypeError('fetch failed'); });
+    expect(r.asked).toEqual(['stations']);
+    expect(r.block).toBeUndefined();
+    expect((await readBackoff(r.store, 'celestrak:stations'))!.notBefore - Date.now()).toBeLessThanOrEqual(30 * 60_000);
+  });
+
+  it('a real 403 still blocks the source, and a block of the old rules is dropped once', async () => {
+    const r = await run(() => new Response('Your IP is blocked', { status: 403 }));
+    expect(r.asked).toEqual(['stations']);
+    expect(r.block).toBeGreaterThan(Date.now() + 2.9 * 3600_000);
+    expect((await run(() => new Response(OK), r.store)).asked).toEqual([]); // still held
+    await r.store.put('celestrak-upstream', 'relay', 1e9); // as the version before stored it
+    expect((await run(() => new Response(OK), r.store)).asked).toHaveLength(11);
+    expect(await r.store.get(limitKey('celestrak'))).toBeDefined();
   });
 });

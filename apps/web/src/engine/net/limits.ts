@@ -19,6 +19,8 @@ export interface SourceLimit {
   blockOn?: Record<number, number>;
   /** after `count` failed responses within `windowMs` stop for `blockMs` */
   failureStop?: { count: number; windowMs: number; blockMs: number };
+  /** statuses that are the relay's own report and not a refusal by the source: they never count toward `failureStop` */
+  notRefusals?: number[];
   /** exponential block after failures: base * 2^(n-1), at most `maxMs`; `statuses` limits it to those HTTP statuses (network errors always count) */
   backoff?: { baseMs: number; maxMs: number; statuses?: number[] };
   /** longest wait a poll caller sits out for the spacing gap (default 15 s); longer gaps are rescheduled */
@@ -44,6 +46,8 @@ export const LIMITS: Record<string, SourceLimit> = {
     minSpacingMs: 2000, perHour: 15, opaqueIsAnswer: true,
     blockOn: { 403: 3 * HOUR, 429: 30 * MIN },
     failureStop: { count: 3, windowMs: 2 * HOUR, blockMs: 24 * HOUR },
+    // relay: 409 = this group was already downloaded in this update cycle, 502 / 504 = CelesTrak could not be reached (the connector's gates hold these back)
+    notRefusals: [409, 502, 504],
   },
   // https://www.space-track.org/documentation : < 30 requests/min and < 300/h; we ask far less
   'spacetrack:login': {

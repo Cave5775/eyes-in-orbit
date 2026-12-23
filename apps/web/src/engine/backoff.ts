@@ -21,11 +21,11 @@ const TRANSIENT_BASE_MS = 30 * 60_000;
 export const MAX_BACKOFF_MS = 12 * 3600_000;
 
 /**
- * The host is not reachable at all: TCP connect timeout or reset (error cause codes, kept in the message by `http.ts`; browsers only ever say "Failed to fetch", so this matches little there).
+ * The host is not reachable at all: TCP connect timeout or reset (error cause codes, kept in the message by `http.ts`; browsers only ever say "Failed to fetch", so there it is the relay's `502 upstream unreachable` that matches).
  * From the app this looks the same as an IP-level block or a server outage. A run stops after the first one (no point
  * trying ten more groups), but the retry schedule stays short because an outage usually ends on its own.
  */
-export const isConnectError = (message: string): boolean => /\b(UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT)\b/.test(message);
+export const isConnectError = (message: string): boolean => /\b(UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT)\b|\bHTTP 502\b.*upstream unreachable/.test(message);
 
 /**
  * HTTP 403/429 means the source is rate-limiting this IP, and an unreachable host (connect timeout or reset) is
