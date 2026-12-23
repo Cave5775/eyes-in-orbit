@@ -1,4 +1,5 @@
 import { streamToFrameAxes, type Sample } from '@eio/core';
+import { NOT_COLLECTED_NOTE, isBackedOff, isNotCollected, readBackoff, recordFailure } from '../backoff';
 import { LimitedError } from '../net/limiter';
 import type { Connector } from '../scheduler';
 import { DEFAULT_HORIZONS, activeTargets, horizonsSpecOf, probeEntity, probeId, type HorizonsSpec } from './dsn-targets';
@@ -32,7 +33,7 @@ export function horizonsCacheKey(horizonsId: string, spec: HorizonsSpec = DEFAUL
 
 /**
  * The request window of a table, `[START_TIME, STOP_TIME]` in ms: from the start of the UTC day minus `pastMs` to the start of the NEXT UTC day plus `futureMs`. Rounded to the day, not the hour, so every visitor of that day sends a byte-identical
- * URL and the relay's hourly cache (and a CDN in front of it) answers all of them. Coverage of `[now - pastMs, now + futureMs]` holds at any time of
+ * URL and a cache in front of the relay can answer all of them (the relay itself keeps one table per target, whatever the day). Coverage of `[now - pastMs, now + futureMs]` holds at any time of
  * the day: the start is at most `pastMs` before now and the stop is at least `futureMs` after now. The price is up to one day of extra rows.
  */
 export function horizonsWindow(nowMs: number, pastMs: number, futureMs: number): [number, number] {
@@ -84,6 +85,11 @@ export function parseHorizonsVectors(text: string): Sample[] {
   return samples;
 }
 
+/** After this many targets in a row that the server has not collected yet, the rest is not asked in this run: it is filling its store. */
+export const NOT_COLLECTED_STOP = 5;
+/** A window at least this long (days ahead) is as good after a week as on the first day, and the server collects it weekly: a copy is kept for its whole TTL, however old. */
+export const LONG_WINDOW_DAYS = 30;
+
 /** One request at a time, 1.5 s apart, at most 60 per hour and a 15 min stop after HTTP 503: the limiter (`net/limits.ts`, source `horizons`); the upstream table sends Horizons through the relay (no CORS headers). */
 export const horizons: Connector = {
   id: 'horizons',
@@ -91,17 +97,44 @@ export const horizons: Connector = {
   startDelayMs: 4000,
   async run(ctx) {
     const failed: string[] = [];
-    let cached = 0, n = 0;
+    let cached = 0, n = 0, waiting = 0, retryAt = Infinity;
     let limited: LimitedError | undefined;
     for (const [code, target] of activeTargets()) {
-      try {
-        const spec = horizonsSpecOf(target);
-        const res = await ctx.cachedFetch(horizonsCacheKey(target.horizons, spec), horizonsUrl(target.horizons, Date.now(), spec), TTL_MS, parseHorizonsVectors, undefined, { source: 'horizons', mode: 'poll' });
+      const spec = horizonsSpecOf(target);
+      const source = `horizons:${code}`;
+      const show = (samples: Sample[]): void => {
         const prev = ctx.hub.graph.get(probeId(code)) ?? probeEntity(code);
-        ctx.hub.upsert({ ...prev, bodyId: spec.bodyId, provider: { type: 'sampled', frame: spec.frame, samples: streamToFrameAxes(spec.frame, res.value) } });
+        ctx.hub.upsert({ ...prev, bodyId: spec.bodyId, provider: { type: 'sampled', frame: spec.frame, samples: streamToFrameAxes(spec.frame, samples) } });
         n++;
+      };
+      // only a table the server has not collected yet closes this gate
+      const wait = async (message: string): Promise<void> => {
+        retryAt = Math.min(retryAt, (await recordFailure(ctx.store, source, message)).notBefore);
+        waiting++;
+      };
+      const gate = await readBackoff(ctx.store, source);
+      if (isBackedOff(gate) || waiting >= NOT_COLLECTED_STOP) {
+        const row = await ctx.store.get<Sample[]>(horizonsCacheKey(target.horizons, spec));
+        if (row) {
+          show(row.value);
+          cached++;
+        }
+        if (isBackedOff(gate)) retryAt = Math.min(retryAt, gate.notBefore);
+        failed.push(`${code}: ${NOT_COLLECTED_NOTE}`);
+        continue;
+      }
+      try {
+        const res = await ctx.cachedFetch(horizonsCacheKey(target.horizons, spec), horizonsUrl(target.horizons, Date.now(), spec), TTL_MS, parseHorizonsVectors, undefined, { source: 'horizons', mode: 'poll', ttlFromArrival: spec.futureDays >= LONG_WINDOW_DAYS });
+        show(res.value);
         if (res.fromCache) cached++;
+        if (res.stale && isNotCollected(res.error ?? '')) await wait(res.error!);
+        else if (!res.fromCache) waiting = 0;
       } catch (err) {
+        if (isNotCollected((err as Error).message)) {
+          await wait((err as Error).message);
+          failed.push(`${code}: ${NOT_COLLECTED_NOTE}`);
+          continue;
+        }
         failed.push(`${code}: ${(err as Error).message.slice(0, 100)}`);
         if (err instanceof LimitedError) {
           // the limiter refused (cap, block): the other targets would be refused too
@@ -115,7 +148,7 @@ export const horizons: Connector = {
     ctx.log(`${n} ephemerides (${cached} cached)${failed.length ? `, failed: ${failed.join('; ')}` : ''}`);
     if (failed.length) {
       ctx.health.note = `${failed.length} targets failed: ${failed.join('; ')}`;
-      ctx.softFail(failed[0], 60 * 60_000);
+      ctx.softFail(failed[0], Math.min(Math.max(retryAt - Date.now(), 5 * 60_000), 60 * 60_000));
     }
   },
 };

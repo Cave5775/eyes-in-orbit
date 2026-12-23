@@ -53,7 +53,7 @@ export function classifyCause(message: string | undefined): FeedCause {
   if (/\bHTTP 429\b|retry-after=|rate limited until/i.test(m)) return 'rate-limited';
   if (/\bHTTP 403\b/.test(m)) return 'blocked';
   if (/offline \(OFFLINE=1\)|\bOFFLINE=1\b/.test(m)) return 'offline';
-  if (/\b(UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)\b|\bHTTP 502\b.*upstream unreachable|socket closed before session|no data from Lightstreamer/i.test(m)) return 'unreachable';
+  if (/\b(UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)\b|socket closed before session|no data from Lightstreamer/i.test(m)) return 'unreachable';
   if (/no ephemeris/i.test(m)) return 'no-ephemeris';
   if (/\bHTTP 5\d\d\b/.test(m)) return 'server-error';
   if (/timed? ?out|timeout|aborted/i.test(m)) return 'timeout';

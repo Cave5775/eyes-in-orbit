@@ -1,4 +1,5 @@
 import { SURFACE_SITES, surfaceSiteOf, surfaceSiteRecord, wrapLonDeg, type RoverTraverse, type SurfaceSite } from '@eio/core';
+import { NOT_COLLECTED_NOTE, isNotCollected, notCollectedMs } from '../backoff';
 import type { KvStore } from '../store';
 import type { Connector, ConnectorContext } from '../scheduler';
 import type { NewEntity } from '../hub';
@@ -184,6 +185,9 @@ export const surfaceSites: Connector = {
           limited = err;
           break;
         }
+        const message = (err as Error).message;
+        // the relay's server has no copy yet: asked again when it says, not after the growing waits of a failure
+        if (isNotCollected(message)) limited = new LimitedError('mmgis', Date.now() + notCollectedMs(message), NOT_COLLECTED_NOTE, 'blocked', 'failure');
       }
     }
     if (!n && limited) throw limited;

@@ -35,6 +35,8 @@ describe('connect failures and Retry-After', () => {
   it('classifies a connect timeout and a reset as block errors, but not the total-request timeout', async () => {
     expect(isBlockError('fetch failed (UND_ERR_CONNECT_TIMEOUT)')).toBe(true);
     expect(isBlockError('fetch failed (ECONNRESET)')).toBe(true);
+    expect(isConnectError('HTTP 502 for x: error code: 502')).toBe(true); // a proxy may replace the body, so only the status counts
+    expect(isConnectError('HTTP 504 for x')).toBe(true);
     expect(isConnectError('fetch failed (UND_ERR_CONNECT_TIMEOUT)')).toBe(true);
     expect(isConnectError('HTTP 403 for x')).toBe(false);
     expect(isBlockError('fetch failed')).toBe(false);

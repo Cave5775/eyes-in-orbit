@@ -1,5 +1,5 @@
 import { FERMI_NORAD, HUBBLE_NORAD, SPACE_OBSERVATORY_META, XMM_NORAD, observatoryAttrs, type Omm, type StreamLink } from '@eio/core';
-import { backoffKey, clearBackoff, isBackedOff, isBlockError, isConnectError, putGate, readBackoff, recordFailure, retryAfterMs, type Backoff } from '../backoff';
+import { backoffKey, clearBackoff, isBackedOff, isBlockError, isConnectError, isNotCollected, putGate, readBackoff, recordFailure, type Backoff } from '../backoff';
 import type { NewEntity } from '../hub';
 import { LimitedError, limitKey } from '../net/limiter';
 import { resolveUpstream } from '../net/upstream';
@@ -42,7 +42,7 @@ const GROUP_PRIORITY: SatGroup[] = ['stations', 'starlink', ...DEBRIS_GROUPS, ..
 export const FETCH_ORDER: SatGroup[] = ['active', ...DEBRIS_GROUPS];
 /** Groups earlier versions downloaded: their cached rows stand in while `active` was never downloaded, and are deleted once it was. */
 const RETIRED_GROUPS: SatGroup[] = ['stations', 'starlink', ...NAV_GROUPS, AMATEUR_GROUP];
-/** `active` is about 7 MB and everything depends on it: longer than the relay lets a caller wait (30 s), so its answer always arrives. */
+/** `active` is about 7 MB and everything depends on it, so a slow connection gets more time than for other requests. */
 const DOWNLOAD_TIMEOUT_MS = 40_000;
 const TTL_MS = 3 * 3600_000;
 const ISS_NORAD = 25544;
@@ -192,19 +192,10 @@ export const celestrakUrl = (group: SatGroup): string => `https://celestrak.org/
 export const isOpaqueFailure = (message: string): boolean => /^(TypeError: )?(Failed to fetch|Load failed|NetworkError when attempting to fetch resource.?)$/i.test(message.trim());
 export const OPAQUE_GATE_MS = 5 * 60_000;
 
-/**
- * The relay's 409: CelesTrak already sent this group to the relay's network in the current update cycle (one download per group and 2 h
- * update). Not a block: only this group waits, without escalation, and the run goes on with the others.
- */
-export const isRepeatDownload = (message: string): boolean => /\bHTTP 409\b/.test(message);
-const REPEAT_GATE_MS = 3600_000;
-const SLOW_GATE_MS = 60_000;
-const REPEAT_NOTE = 'CelesTrak already sent this group to this network, newer data is due within 2 h';
-
 /** The kind of upstream (direct or relay) the stored per-group gates were earned under. */
 const UPSTREAM_KEY = 'celestrak-upstream';
-/** Part of the stored route. Raise it when the meaning of a failure changes: the gates and the block of the old rules are then dropped once. */
-const GATE_RULES = 3;
+/** Part of the stored route. Raise it when the meaning of the relay's failures changes: the gates and the block they set are then dropped once. */
+const GATE_RULES = 4;
 
 /** Drop every per-group gate (`backoff:celestrak:<group>`): the upstream changed, so an earlier failure says nothing about the new route. */
 export async function clearCelestrakBackoffs(store: KvStore): Promise<void> {
@@ -214,17 +205,6 @@ export async function clearCelestrakBackoffs(store: KvStore): Promise<void> {
 /** Count a failed group: a hidden failure gets the short gate, anything else the normal backoff. Returns the new gate. */
 async function failGroup(store: KvStore, source: string, err: unknown): Promise<Backoff> {
   const message = err instanceof Error ? err.message : String(err);
-  if (isRepeatDownload(message)) {
-    const gate: Backoff = { failures: 1, notBefore: Date.now() + (retryAfterMs(message) || REPEAT_GATE_MS), message: REPEAT_NOTE };
-    await putGate(store, source, gate, 2 * 3600_000);
-    return gate;
-  }
-  if (/\bHTTP 503\b.*upstream is slow/.test(message)) {
-    // the relay's download goes on and fills its cache: ask again soon
-    const gate: Backoff = { failures: 1, notBefore: Date.now() + SLOW_GATE_MS, message };
-    await putGate(store, source, gate, 2 * 3600_000);
-    return gate;
-  }
   if (!isOpaqueFailure(message)) return recordFailure(store, source, err);
   const gate: Backoff = { failures: 1, notBefore: Date.now() + OPAQUE_GATE_MS, message };
   await putGate(store, source, gate, 2 * 3600_000);
@@ -251,12 +231,15 @@ export function createCelestrak(): Connector {
       /** set by the first block or connect error (or a stored connect-error gate): the rest of the run stays off the network */
       let halt: string | undefined;
       // a gate earned on the other route (direct <-> relay) does not apply to this one
-      const kind = `${resolveUpstream('celestrak').kind}/${GATE_RULES}`;
+      const route = resolveUpstream('celestrak').kind;
+      const kind = `${route}/${GATE_RULES}`;
       const was = (await ctx.store.get<string>(UPSTREAM_KEY))?.value;
       if (was !== kind) {
-        if (was !== undefined) await clearCelestrakBackoffs(ctx.store);
-        // stored under older rules: a 3 h or 24 h block may come from a mere repeat download, an unreachable host or a group no longer asked for
-        if (was !== undefined && was.split('/')[1] !== String(GATE_RULES)) await ctx.store.delete(limitKey('celestrak'));
+        const [wasRoute, wasRules] = was?.split('/') ?? [];
+        // what CelesTrak itself told this browser (direct) stays in force whatever the rules
+        if (was !== undefined && (wasRoute !== route || route === 'relay')) await clearCelestrakBackoffs(ctx.store);
+        // a 3 h or 24 h block set by an older relay passing on CelesTrak's answers says nothing about the copies it serves now
+        if (wasRoute === 'relay' && route === 'relay' && wasRules !== String(GATE_RULES)) await ctx.store.delete(limitKey('celestrak'));
         await ctx.store.put(UPSTREAM_KEY, kind, 10 * 365 * 86_400_000).catch(() => undefined); // a full store must not stop the run
       }
       for (const group of FETCH_ORDER) {
@@ -299,7 +282,7 @@ export function createCelestrak(): Connector {
             retryAt = Math.min(retryAt, next.notBefore);
             const local = await localGroup(ctx, group);
             if (local) groups[group] = local;
-            degraded.push(`${group}: ${isRepeatDownload(res.error ?? '') ? next.message : res.error ?? 'download failed'}, using cache`);
+            degraded.push(`${group}: ${isNotCollected(res.error ?? '') ? next.message : res.error ?? 'download failed'}, using cache`);
             if (isBlockError(res.error ?? '') || isOpaqueFailure(res.error ?? '')) halt = `${group} failed`;
           } else await clearBackoff(ctx.store, source);
         } catch (err) {
@@ -311,7 +294,7 @@ export function createCelestrak(): Connector {
           }
           const next = await failGroup(ctx.store, source, err);
           retryAt = Math.min(retryAt, next.notBefore);
-          give(await localGroup(ctx, group), isRepeatDownload((err as Error).message ?? '') ? next.message! : (err as Error).message);
+          give(await localGroup(ctx, group), isNotCollected((err as Error).message ?? '') ? next.message! : (err as Error).message);
           if (isBlockError((err as Error).message ?? '') || isOpaqueFailure((err as Error).message ?? '')) halt = `${group} failed`;
         }
       }

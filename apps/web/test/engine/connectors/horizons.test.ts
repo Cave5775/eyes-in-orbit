@@ -97,7 +97,7 @@ describe('horizons connector (relay, real limit table)', () => {
 
 describe('the request window is shareable and covers what the engine needs', () => {
   const DAY = 86_400_000;
-  it('every visitor of a UTC day sends the same URL for a target (so the relay cache answers them all), the next day another', () => {
+  it('every visitor of a UTC day sends the same URL for a target (so one cached answer serves them all), the next day another', () => {
     const day = Date.parse('2026-11-01T00:00:00Z');
     const urls = new Set([0, 1, 3_599_999, 3_600_000, 12 * 3_600_000, DAY - 1].map((o) => horizonsUrl('-61', day + o)));
     expect(urls.size).toBe(1);

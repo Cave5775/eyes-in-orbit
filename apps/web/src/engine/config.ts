@@ -16,7 +16,7 @@ export interface EngineConfig {
   webcastUrl?: string;
   /** base of the relay that the rate-limited and no-CORS upstreams go through (Horizons, MAST, MMGIS, CelesTrak, Launch Library 2, Space-Track, DISCOS); same origin by default */
   relayBase: string;
-  /** call CelesTrak directly instead of through the relay's hourly cache; default off = through the relay */
+  /** call CelesTrak directly instead of reading the copy the relay's server collected; default off = through the relay */
   celestrakDirect: boolean;
   /** let the minor-planets connector download MPCORB (about 70 MB) on its own; default off, `downloadMinorPlanets()` is the trigger */
   minorPlanetsAuto: boolean;

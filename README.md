@@ -25,17 +25,19 @@ You need **Node 24**.
 
 ```
 npm install
-npm run dev        # Vite dev server on :5173 (the relay for the few upstreams without CORS is mounted at /relay)
+npm run dev        # Vite dev server on :5173 (the relay is mounted at /relay)
 ```
+
+Satellites, probes and planets come from a store that the server fills on its own schedule. The dev server only reads it: run `npm run serve` once, or start with `RELAY_COLLECT=1`, to fill it (a few minutes the first time).
 
 Open <http://localhost:5173>. Run the tests with `npm test`.
 
 ## Hosting
 
-The app is static: all upstream calls and all storage (IndexedDB) run in the visitor's browser.
+The app is static, plus a small relay that collects the rate-limited sources (CelesTrak, Horizons, MAST, the rover waypoints) on a fixed schedule, whatever visitors do. Everything else, storage included, runs in the visitor's browser.
 
-- `npm run serve` builds it and serves `apps/web/dist` plus the relay with a small Node host (`PORT`, `HOST`, `WEB_DIST`, `RELAY_ALLOWED_ORIGINS`; see `.env.example`).
-- Or put `apps/web/dist` on any static host and mount the relay handler (`apps/relay/src/handler.ts`) at `/relay` on the same origin. Without the relay, Horizons, Space-Track, ESA DISCOS, MAST, the NASA rover waypoints and CelesTrak do not load (CelesTrak can be called directly with `VITE_CELESTRAK_DIRECT=1`), and it is the relay that keeps the hourly cache that spares the sources.
+- `npm run serve` builds it and serves `apps/web/dist` plus the relay with a small Node host (`PORT`, `HOST`, `WEB_DIST`, `RELAY_ALLOWED_ORIGINS`, `RELAY_DATA_DIR`, `RELAY_COLLECT`, `RELAY_CONTACT`; see `.env.example`). Set `RELAY_CONTACT`: JPL asks for a contact. Run one collecting host per public IP address.
+- Or put `apps/web/dist` on any static host and mount the relay handler (`apps/relay/src/handler.ts`) at `/relay` on the same origin, with a store that a collector fills. Without the relay, Horizons, Space-Track, ESA DISCOS, MAST, the NASA rover waypoints and CelesTrak do not load (CelesTrak can be called directly with `VITE_CELESTRAK_DIRECT=1`).
 
 API keys (Space-Track, Launch Library, ESA DISCOS) are entered in the app and stored unencrypted in the browser profile.
 
@@ -67,12 +69,12 @@ An npm workspaces monorepo:
 
 - `packages/core`: shared model (bodies, frames, orbit providers, the clock).
 - `apps/web`: React and three.js client, plus the data engine (a worker that polls the feeds and caches them in IndexedDB).
-- `apps/relay`: the allow-listed pass-through for upstreams without CORS headers, with an in-memory hourly cache for the rate-limited ones (the [standard: where data is fetched](docs/reference.md#standard-where-data-is-fetched)), and a Node static host for `npm run serve`.
+- `apps/relay`: the collector for the rate-limited sources with its store, the relay that serves the stored answers and passes logins through (the [standard: where data is fetched](docs/reference.md#standard-where-data-is-fetched)), and a Node static host for `npm run serve`.
 
 ## More documentation
 
 - [Reference](docs/reference.md): every feature, control, setting, data source and known issue in detail.
-- [Standard: where data is fetched](docs/reference.md#standard-where-data-is-fetched): rate-limited APIs through the relay's hourly cache, streaming data direct, credentials never cached, a new cached source needs its request shape registered.
+- [Standard: where data is fetched](docs/reference.md#standard-where-data-is-fetched): rate-limited APIs collected by the server on its own schedule, streaming data direct, credentials never kept.
 - [Data-worker contract](docs/CONTRACT.md): the methods, messages, topics and errors between the page and the data engine, and entity conventions.
 - [Frames of reference](docs/frames.md): how the frame, lock and orbit-line rules work, and the sky pointing maths.
 - [Models](docs/models.md): how an object gets its shape (sphere, ellipsoid, procedural model, glb mesh), the body surface maps, and how assets are loaded and freed.

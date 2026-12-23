@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_BODY_LIST, WINDOW_YEARS, mastTargetOf } from '@eio/core';
+import { PLANS } from '../../relay/src/schedule';
 import { celestrakShape, horizonsShape, mastShape, mmgisShape } from '../../relay/src/shapes';
+import { openSqliteStore } from '../../relay/src/store-sqlite';
 import { CELESTRAK_GROUPS, HORIZONS_TARGETS, MAST_TARGETS, MAST_WINDOW_YEARS } from '../../relay/src/shapes-data';
 import { createRelay, matchAllowed } from '../../relay/src/handler';
 import { mastUrl } from '../src/engine/archive';
@@ -17,7 +19,7 @@ const DAY = 86_400_000;
 const mastTargets = DEFAULT_BODY_LIST.map((b) => mastTargetOf(b.id)).filter((t): t is string => t !== null);
 const shapeOf = (url: string) => {
   const e = matchAllowed(url, 'GET');
-  return e?.cache ? e.cache.shape(new URL(e.href), SERVER_NOW) : undefined;
+  return e?.shared ? e.shared.shape(new URL(e.href), SERVER_NOW) : undefined;
 };
 // the minutes where it matters: just after 00:00 UTC, midday, just before the next midnight
 const MOMENTS = ['2026-12-13T00:00:00Z', '2026-12-13T12:00:00Z', '2026-12-13T23:59:00Z'].map(Date.parse);
@@ -45,7 +47,7 @@ describe('the relay accepts every request the app makes, at any time of the day'
       for (const [source, list] of Object.entries(urls)) {
         for (const u of list) {
           const entry = matchAllowed(u, 'GET');
-          expect(entry?.cache?.source, u).toBe(source);
+          expect(entry?.shared?.source, u).toBe(source);
           expect(shapeOf(u), u).toBeTruthy();
         }
       }
@@ -58,22 +60,31 @@ describe('the relay accepts every request the app makes, at any time of the day'
     for (const shift of [-2 * DAY, 2 * DAY]) for (const u of realUrls(MOMENTS[2] + shift).horizons.slice(0, 5)) expect(shapeOf(u), u).toBeNull();
   });
 
-  it('through the whole relay: every one of those URLs is answered 200 (a fake upstream), none is refused', async () => {
+  it('through the whole relay: every one of those URLs is answered 200 (from a filled store), none is refused', async () => {
     const at = MOMENTS[1];
     const urls = realUrls(at);
-    const bodies: Record<string, string> = {
-      horizons: JSON.stringify({ result: '$$SOE\n1\n$$EOE' }), celestrak: '[{"a":1}]',
-      mmgis: '{"type":"FeatureCollection","features":[]}', mast: '{"status":"COMPLETE","data":[]}',
-    };
-    let t = at;
-    const relay = createRelay({
-      now: () => t, sleep: async (ms) => void (t += ms),
-      fetch: async (u) => new Response(bodies[matchAllowed(u, 'GET')!.cache!.source], { status: 200, headers: { 'content-type': 'application/json' } }),
+    // the store as it is once the collector has run every job; the job's own key is the body
+    const store = openSqliteStore(':memory:');
+    store.transact((tx) => {
+      for (const p of Object.values(PLANS)) for (const j of p.jobs) tx.putAnswer(j.key, { contentType: 'application/json', body: new TextEncoder().encode(j.key), storedAt: at });
     });
+    const relay = createRelay({ store, now: () => at, fetch: async () => { throw new Error('no upstream call'); } });
     for (const [source, list] of Object.entries(urls)) {
       for (const u of list) {
         const res = await relay(new Request(`http://app.test/relay?url=${encodeURIComponent(u)}`));
         expect(res.status, `${source} ${u}`).toBe(200);
+      }
+    }
+    store.close();
+  });
+
+  it('what the server collects is exactly what the connectors ask for, URL by URL, on any day', () => {
+    for (const day of [0, 1, 40]) {
+      const now = MOMENTS[1] + day * DAY;
+      const urls = realUrls(now);
+      for (const [source, list] of Object.entries(urls)) {
+        const server = PLANS[source as keyof typeof PLANS].jobs.map((j) => new URL(j.url(now)).href).sort();
+        expect(server, source).toEqual([...new Set(list.map((u) => new URL(u).href))].sort());
       }
     }
   });
@@ -147,7 +158,7 @@ describe('made-up requests are refused', () => {
     const now = MOMENTS[1];
     const since = now - WINDOW_YEARS * 365.25 * DAY;
     const ok = mastUrl('HST', 'JUPITER', since);
-    expect(mastShape(new URL(ok), now)).toMatch(/^mast HST JUPITER \d+$/);
+    expect(mastShape(new URL(ok), now)).toBe('mast HST JUPITER');
     for (const d of [-1, 1]) expect(mastShape(new URL(mastUrl('HST', 'JUPITER', since + d * DAY)), now)).toBeTruthy(); // a visitor's clock
     for (const d of [-2, 2, 400]) expect(mastShape(new URL(mastUrl('HST', 'JUPITER', since + d * DAY)), now)).toBeNull();
     for (const t of ['NGC 1300', 'MOON', 'jupiter', 'JUPITER ']) expect(mastShape(new URL(mastUrl('HST', t, since)), now)).toBeNull();
@@ -169,6 +180,10 @@ describe('made-up requests are refused', () => {
 });
 
 describe('canonical keys', () => {
+  it('the day of the request is not part of the key: yesterday\'s table answers today\'s request', () => {
+    expect(horizonsShape(new URL(horizonsUrl('-61', MOMENTS[1] + DAY)), MOMENTS[1] + DAY)).toBe(horizonsShape(new URL(horizonsUrl('-61', MOMENTS[1])), MOMENTS[1]));
+  });
+
   it('equal requests in another parameter order share one key', () => {
     SERVER_NOW = MOMENTS[1];
     const a = new URL(horizonsUrl('-61', MOMENTS[1]));

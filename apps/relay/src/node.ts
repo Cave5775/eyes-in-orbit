@@ -1,13 +1,15 @@
-// Standalone host: serves apps/web/dist and mounts the relay at /relay (allow-listed pass-through plus an in-memory hourly cache of the rate-limited sources; nothing is written to disk; no keys are read).
+// Standalone host: serves apps/web/dist and mounts the relay at /relay (answers of the shared sources from the store that the collector fills on its own schedule, and the pass-through for the user's own accounts; no keys are read).
 //   PORT (default 8080), HOST (default 127.0.0.1; 0.0.0.0 to listen on every interface),
-//   WEB_DIST (default apps/web/dist), RELAY_ALLOWED_ORIGINS (comma list or *, default none = same-origin only)
+//   WEB_DIST (default apps/web/dist), RELAY_ALLOWED_ORIGINS (comma list or *, default none = same-origin only),
+//   RELAY_DATA_DIR, RELAY_COLLECT (default 1), RELAY_CONTACT: see host.ts
 import { createReadStream, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { RelayCache } from './cache';
 import { createRelay, type FetchLike } from './handler';
+import { openRelayHost } from './host';
+import type { RelayReader } from './store';
 import { nodeListener } from './adapter';
 import { contentSecurityPolicy, inlineScriptHash, inlineScripts } from './csp';
 import { resolveStatic } from './static';
@@ -16,8 +18,9 @@ export interface NodeServerOptions {
   webDist: string;
   fetch?: FetchLike;
   allowedOrigins?: string[] | '*';
-  /** the relay's answer cache (default: in memory); `false` turns the cache and the request-shape check off */
-  cache?: RelayCache | false;
+  /** the collected answers (default none: nothing is opened and nothing is collected unless the caller does it) */
+  store?: RelayReader | null;
+  userAgent?: string;
 }
 
 /** The policy for a page: the hashes of its own inline scripts. */
@@ -34,7 +37,7 @@ function assetPolicy(webDist: string): string {
 
 export function createNodeServer(opts: NodeServerOptions): Server {
   const policy = assetPolicy(opts.webDist);
-  const relay = nodeListener(createRelay({ fetch: opts.fetch ?? ((u, i) => fetch(u, i)), allowedOrigins: opts.allowedOrigins, cache: opts.cache }));
+  const relay = nodeListener(createRelay({ fetch: opts.fetch ?? ((u, i) => fetch(u, i)), allowedOrigins: opts.allowedOrigins, store: opts.store ?? null, userAgent: opts.userAgent }));
   return createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
     if (path === '/relay' || path.startsWith('/relay/')) {
@@ -83,7 +86,18 @@ if (process.argv[1] && norm(process.argv[1]) === norm(fileURLToPath(import.meta.
   const webDist = process.env.WEB_DIST ?? fileURLToPath(new URL('../../web/dist', import.meta.url));
   const port = Number(process.env.PORT ?? 8080);
   const host = process.env.HOST ?? '127.0.0.1';
-  createNodeServer({ webDist, allowedOrigins: origins(process.env.RELAY_ALLOWED_ORIGINS) }).listen(port, host, () => {
+  const relay = openRelayHost({ env: process.env, collectByDefault: true, fetch: (u, i) => fetch(u, i), log: (line) => console.log(line) });
+  const server = createNodeServer({ webDist, allowedOrigins: origins(process.env.RELAY_ALLOWED_ORIGINS), store: relay.store, userAgent: relay.userAgent });
+  server.on('close', relay.stop);
+  // frees the lease, so the next start need not wait for it to expire
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => {
+      relay.stop();
+      process.exit(0);
+    });
+  }
+  server.listen(port, host, () => {
     console.log(`serving ${webDist} and /relay on http://${host}:${port}`);
+    relay.start();
   });
 }
