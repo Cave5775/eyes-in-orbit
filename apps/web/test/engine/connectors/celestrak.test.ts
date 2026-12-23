@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { launchIdFromCospar } from '@eio/core';
 import { backoffKey, readBackoff } from '../../../src/engine/backoff';
-import { AMATEUR_GROUP, DEBRIS_GROUPS, NAV_GROUPS, OPAQUE_GATE_MS, celestrakUrl, createCelestrak, isOpaqueFailure, normalizeCelestrak, parseOmmJson, satKind } from '../../../src/engine/connectors/celestrak';
+import { AMATEUR_GROUP, DEBRIS_GROUPS, NAV_GROUPS, OPAQUE_GATE_MS, celestrakUrl, createCelestrak, isOpaqueFailure, labelOf, normalizeCelestrak, parseOmmJson, satKind } from '../../../src/engine/connectors/celestrak';
 import { createRelay } from '../../../../relay/src/handler';
 import { Http } from '../../../src/engine/http';
 import { Limiter, limitKey } from '../../../src/engine/net/limiter';
@@ -158,10 +158,25 @@ describe('celestrak navigation and amateur groups', () => {
     const ids = entities.map((e) => e.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(entities.find((e) => e.id === 'sat-27663')).toMatchObject({ group: 'gps-ops', render: { colorKey: 'navigation' } });
-    // when the navigation group could not be fetched the satellite stays a plain `active` one
+    // from `active` alone it gets the same label by its name
     expect(normalizeCelestrak({ ...g, active: [...g.active, inActive] }).find((e) => e.id === 'sat-27663')).toMatchObject({
-      group: 'active', render: { colorKey: 'satellite' },
+      group: 'gps-ops', render: { colorKey: 'navigation' },
     });
+  });
+
+  it('labels the rows of `active` as the groups that are no longer downloaded', () => {
+    const label = (name: string, id = 1) => labelOf({ ...groups().active[0], OBJECT_NAME: name, NORAD_CAT_ID: id });
+    // names as CelesTrak writes them in these groups
+    for (const [name, group] of [
+      ['GPS BIIR-5 (PRN 22)', 'gps-ops'], ['GPS BIIRM-1 (PRN 17)', 'gps-ops'], ['GPS BIII-10 (PRN 13)', 'gps-ops'], ['NAVSTAR 43 (USA 132)', 'active'],
+      ['COSMOS 2433 (720)', 'glo-ops'], ['COSMOS 2501 (702K)', 'glo-ops'], ['COSMOS 2385', 'active'], ['COSMOS 1989 (ETALON 1)', 'active'],
+      ['GSAT0101 (GALILEO-PFM)', 'galileo'], ['GSAT0234 (GALILEO 34)', 'galileo'], ['GSAT-11', 'active'],
+      ['BEIDOU-2 IGSO-1 (C06)', 'beidou'], ['BEIDOU-3 G1 (PRN 130)', 'beidou'],
+      ['STARLINK-1008', 'starlink'], ['CSS (TIANHE)', 'stations'], ['ISS (NAUKA)', 'stations'], ['POISK', 'stations'],
+      ['SOYUZ-MS 28', 'stations'], ['CREW DRAGON 12', 'stations'], ['SHENZHOU-23 (SZ-23)', 'stations'], ['NOAA 19', 'active'],
+    ] as const) expect(label(name), name).toBe(group);
+    expect(label('OSCAR 7 (AO-7)', 7530)).toBe('amateur');
+    expect(label('ISS (ZARYA)', 25544)).toBe('stations');
   });
 
   it('keeps stations, Starlink and debris clouds ahead of navigation and amateur groups', () => {
@@ -228,12 +243,10 @@ describe('celestrak connector run', () => {
     const ctx = fakeCtx();
     await fast.run!(ctx as never);
     expect(ctx.calls.map((c) => c.key)).toEqual([
-      'celestrak:stations', 'celestrak:starlink', 'celestrak:active',
-      'celestrak:cosmos-2251-debris', 'celestrak:iridium-33-debris', 'celestrak:fengyun-1c-debris',
-      'celestrak:gps-ops', 'celestrak:glo-ops', 'celestrak:galileo', 'celestrak:beidou', 'celestrak:amateur',
+      'celestrak:active', 'celestrak:cosmos-2251-debris', 'celestrak:iridium-33-debris', 'celestrak:fengyun-1c-debris',
     ]);
-    expect(ctx.calls.find((c) => c.key === 'celestrak:gps-ops')!.url).toBe(
-      'https://celestrak.org/NORAD/elements/gp.php?GROUP=gps-ops&FORMAT=json',
+    expect(ctx.calls.find((c) => c.key === 'celestrak:active')!.url).toBe(
+      'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=json',
     );
     expect(ctx.calls.find((c) => c.key === 'celestrak:iridium-33-debris')!.url).toBe(
       'https://celestrak.org/NORAD/elements/gp.php?GROUP=iridium-33-debris&FORMAT=json',
@@ -241,18 +254,18 @@ describe('celestrak connector run', () => {
   });
 
   it('reports a partial failure when a debris group is blocked, and leaves the groups after it alone', async () => {
-    const ctx = fakeCtx(['fengyun-1c-debris']);
+    const ctx = fakeCtx(['iridium-33-debris']);
     await fast.run!(ctx as never);
-    expect(ctx.calls.map((c) => c.key)).not.toContain('celestrak:gps-ops'); // a block stops the run
+    expect(ctx.calls.map((c) => c.key)).not.toContain('celestrak:fengyun-1c-debris'); // a block stops the run
     expect(ctx.upserted.some((e) => e.group === 'cosmos-2251-debris')).toBe(true);
-    expect(ctx.upserted.some((e) => e.group === 'fengyun-1c-debris')).toBe(false);
-    expect(ctx.health.note).toMatch(/^partial: fengyun-1c-debris: /);
+    expect(ctx.upserted.some((e) => e.group === 'iridium-33-debris')).toBe(false);
+    expect(ctx.health.note).toMatch(/^partial: iridium-33-debris: /);
     // a 403 closes that group's gate for 3 h, so the next attempt matches the normal interval
     expect(ctx.soft).toHaveLength(1);
-    expect(ctx.soft[0].msg).toContain('fengyun-1c-debris');
+    expect(ctx.soft[0].msg).toContain('iridium-33-debris');
     expect(ctx.soft[0].retry!).toBeGreaterThan(2.9 * 3600_000);
     expect(ctx.soft[0].retry!).toBeLessThanOrEqual(3 * 3600_000);
-    expect(await readBackoff(ctx.store, 'celestrak:fengyun-1c-debris')).toMatchObject({ failures: 1, message: 'HTTP 403' });
+    expect(await readBackoff(ctx.store, 'celestrak:iridium-33-debris')).toMatchObject({ failures: 1, message: 'HTTP 403' });
   });
 
   it('does not touch the network for a group whose gate is closed, even in a new run (restart)', async () => {
@@ -265,39 +278,44 @@ describe('celestrak connector run', () => {
 
   it('serves a blocked group from its stale cache entry and keeps the gate shut', async () => {
     const ctx = fakeCtx();
-    await ctx.store.put('celestrak:starlink', parseOmmJson(fixture('celestrak-starlink.json')), 1, 0); // long expired
-    await ctx.store.put(backoffKey('celestrak:starlink'), { failures: 1, notBefore: Date.now() + 3600_000, message: 'HTTP 403' }, 1e9);
+    await ctx.store.put('celestrak:active', parseOmmJson(fixture('celestrak-active.json')), 1, 0); // long expired
+    await ctx.store.put(backoffKey('celestrak:active'), { failures: 1, notBefore: Date.now() + 3600_000, message: 'HTTP 403' }, 1e9);
     await fast.run!(ctx as never);
-    expect(ctx.calls.map((c) => c.key)).not.toContain('celestrak:starlink');
+    expect(ctx.calls.map((c) => c.key)).not.toContain('celestrak:active');
     expect(ctx.upserted.some((e) => e.group === 'starlink')).toBe(true);
-    expect(ctx.health.note).toMatch(/starlink: waiting until \d\d:\d\dZ \(HTTP 403\), using cache/);
+    expect(ctx.health.note).toMatch(/active: waiting until \d\d:\d\dZ \(HTTP 403\), using cache/);
   });
 
-  it('falls back to an expired cache row for a navigation group when CelesTrak fails, and keeps its colour', async () => {
-    const ctx = fakeCtx();
-    ctx.cachedFetch = (async (key: string) => {
-      if (key === 'celestrak:gps-ops') throw new Error('HTTP 403 for https://celestrak.org/x');
-      return { value: parseOmmJson(body(key.replace('celestrak:', ''))), fromCache: false, stale: false };
-    }) as never;
+  it('uses the cached rows of the groups earlier versions downloaded only until `active` has arrived, then deletes them', async () => {
+    const ctx = fakeCtx(['active']);
     await ctx.store.put('celestrak:gps-ops', parseOmmJson(fixture('celestrak-gps-ops.json')), 1, 0); // long expired
-    const upserted: { id: string; group?: string; render?: { colorKey?: string } }[] = [];
-    ctx.hub.upsert = ((...r: typeof upserted) => (upserted.push(...r), r.length)) as never;
     await fast.run!(ctx as never);
-    expect(upserted.find((e) => e.id === 'sat-27663')).toMatchObject({ group: 'gps-ops', render: { colorKey: 'navigation' } });
-    expect(ctx.health.note).toMatch(/gps-ops: HTTP 403.*using cache/);
+    expect(ctx.upserted.find((e) => e.id === 'sat-27663')).toMatchObject({ group: 'gps-ops' });
+    expect(await ctx.store.get('celestrak:gps-ops')).toBeDefined();
+    const again = { ...fakeCtx(), store: ctx.store };
+    await again.store.delete(backoffKey('celestrak:active'));
+    await fast.run!(again as never);
+    expect(await again.store.get('celestrak:gps-ops')).toBeUndefined();
+  });
+
+  it('asks again after a minute when the relay is still downloading', async () => {
+    const ctx = fakeCtx();
+    ctx.cachedFetch = (async () => { throw new Error('HTTP 503 for https://celestrak.org/x [retry-after=30]: {"error":"upstream is slow, try again"}'); }) as never;
+    await expect(fast.run!(ctx as never)).rejects.toThrow();
+    expect((await readBackoff(ctx.store, 'celestrak:active'))!.notBefore - Date.now()).toBeLessThanOrEqual(60_000);
   });
 
   it('clears the gate once a download works again', async () => {
     const ctx = fakeCtx();
-    await ctx.store.put(backoffKey('celestrak:starlink'), { failures: 2, notBefore: 1 }, 1e9); // expired gate
+    await ctx.store.put(backoffKey('celestrak:active'), { failures: 2, notBefore: 1 }, 1e9); // expired gate
     await fast.run!(ctx as never);
-    expect(await readBackoff(ctx.store, 'celestrak:starlink')).toBeUndefined();
+    expect(await readBackoff(ctx.store, 'celestrak:active')).toBeUndefined();
   });
 
   it('still throws when every group fails', async () => {
     const ctx = fakeCtx();
     ctx.cachedFetch = (async () => { throw new Error('HTTP 403'); }) as never;
-    await expect(fast.run!(ctx as never)).rejects.toThrow(/stations: HTTP 403/);
+    await expect(fast.run!(ctx as never)).rejects.toThrow(/active: HTTP 403/);
   });
 
   it('a hidden (CORS) failure earns only the short gate, stops the run after one request and never a 30 min to 12 h backoff', async () => {
@@ -308,14 +326,14 @@ describe('celestrak connector run', () => {
     }) as never;
     await expect(fast.run!(ctx as never)).rejects.toThrow(/Failed to fetch/);
     expect(ctx.calls).toHaveLength(1);
-    const gate = (await readBackoff(ctx.store, 'celestrak:stations'))!;
+    const gate = (await readBackoff(ctx.store, 'celestrak:active'))!;
     expect(gate.failures).toBe(1);
     expect(gate.notBefore - Date.now()).toBeLessThanOrEqual(OPAQUE_GATE_MS);
     expect(gate.notBefore - Date.now()).toBeGreaterThan(OPAQUE_GATE_MS - 5000);
     // a second hidden failure does not escalate
-    await ctx.store.put(backoffKey('celestrak:stations'), { failures: 1, notBefore: 1 }, 1e9);
+    await ctx.store.put(backoffKey('celestrak:active'), { failures: 1, notBefore: 1 }, 1e9);
     await expect(fast.run!(ctx as never)).rejects.toThrow();
-    expect((await readBackoff(ctx.store, 'celestrak:stations'))!.failures).toBe(1);
+    expect((await readBackoff(ctx.store, 'celestrak:active'))!.failures).toBe(1);
     expect(isOpaqueFailure('Failed to fetch')).toBe(true);
     expect(isOpaqueFailure('HTTP 403 for https://celestrak.org/x')).toBe(false);
     expect(isOpaqueFailure('fetch failed (UND_ERR_CONNECT_TIMEOUT)')).toBe(false);
@@ -327,14 +345,14 @@ describe('celestrak connector run', () => {
       const ctx = fakeCtx();
       const gate = { failures: 3, notBefore: Date.now() + 3600_000, message: 'HTTP 403' };
       await fast.run!(ctx as never); // first run records the route: direct
-      await ctx.store.put(backoffKey('celestrak:starlink'), gate, 1e9);
+      await ctx.store.put(backoffKey('celestrak:active'), gate, 1e9);
       await fast.run!(ctx as never);
-      expect(await readBackoff(ctx.store, 'celestrak:starlink')).toMatchObject({ failures: 3 }); // same route: kept
+      expect(await readBackoff(ctx.store, 'celestrak:active')).toMatchObject({ failures: 3 }); // same route: kept
       setUpstreams(defaultUpstreams());
       ctx.calls.length = 0;
       await fast.run!(ctx as never);
-      expect(await readBackoff(ctx.store, 'celestrak:starlink')).toBeUndefined();
-      expect(ctx.calls.map((c) => c.key)).toContain('celestrak:starlink'); // and the group is requested again
+      expect(await readBackoff(ctx.store, 'celestrak:active')).toBeUndefined();
+      expect(ctx.calls.map((c) => c.key)).toContain('celestrak:active'); // and the group is requested again
     } finally {
       setUpstreams(prev);
     }
@@ -346,28 +364,28 @@ describe('celestrak connector run', () => {
     const ctx = fakeCtx();
     const lines: string[] = [];
     ctx.log = ((m: string) => void lines.push(m)) as never;
-    await ctx.store.put('celestrak:active', parseOmmJson(fixture('celestrak-active.json')), 1, 0); // cached, long expired
+    await ctx.store.put('celestrak:iridium-33-debris', parseOmmJson(fixture('celestrak-iridium-33-debris.json')), 1, 0); // cached, long expired
     ctx.cachedFetch = (async (key: string, url: string) => {
       ctx.calls.push({ key, url });
-      if (key === 'celestrak:stations') {
-        return { value: parseOmmJson(fixture('celestrak-stations.json')), fromCache: false, stale: false };
+      if (key === 'celestrak:active') {
+        return { value: parseOmmJson(fixture('celestrak-active.json')), fromCache: false, stale: false };
       }
-      throw connectTimeout; // starlink is the first to fail
+      throw connectTimeout; // the next group is the first to fail
     }) as never;
     await fast.run!(ctx as never);
-    expect(ctx.calls.map((c) => c.key)).toEqual(['celestrak:stations', 'celestrak:starlink']);
+    expect(ctx.calls.map((c) => c.key)).toEqual(['celestrak:active', 'celestrak:cosmos-2251-debris']);
     // the failing group has its gate (the short schedule: a dead host may be an outage), the skipped ones have none
-    const gate = (await readBackoff(ctx.store, 'celestrak:starlink'))!;
+    const gate = (await readBackoff(ctx.store, 'celestrak:cosmos-2251-debris'))!;
     expect(gate.message).toContain('UND_ERR_CONNECT_TIMEOUT');
     expect(gate.notBefore - Date.now()).toBeGreaterThan(0.4 * 3600_000);
     expect(gate.notBefore - Date.now()).toBeLessThan(0.6 * 3600_000);
-    for (const g of ['active', 'gps-ops', 'amateur']) expect(await readBackoff(ctx.store, 'celestrak:' + g)).toBeUndefined();
-    // one summary entry for the nine skipped groups, with where their data came from
+    for (const g of ['iridium-33-debris', 'fengyun-1c-debris']) expect(await readBackoff(ctx.store, 'celestrak:' + g)).toBeUndefined();
+    // one summary entry for the two skipped groups, with where their data came from
     expect(lines).toHaveLength(1);
-    expect(lines[0].match(/skipped 9 groups/g)).toHaveLength(1);
-    expect(lines[0]).toContain('active (cache)');
-    expect(lines[0]).toContain('beidou (no data)');
-    expect(ctx.health.note).toMatch(/^partial: starlink: fetch failed \(UND_ERR_CONNECT_TIMEOUT\);/);
+    expect(lines[0].match(/skipped 2 groups/g)).toHaveLength(1);
+    expect(lines[0]).toContain('iridium-33-debris (cache)');
+    expect(lines[0]).toContain('fengyun-1c-debris (no data)');
+    expect(ctx.health.note).toMatch(/^partial: cosmos-2251-debris: fetch failed \(UND_ERR_CONNECT_TIMEOUT\);/);
     expect(ctx.upserted.some((e) => e.group === 'stations')).toBe(true);
     expect(ctx.soft).toHaveLength(1);
     expect(ctx.soft[0].retry!).toBeGreaterThan(0.4 * 3600_000);
@@ -379,26 +397,26 @@ describe('celestrak connector run', () => {
       ctx.calls.push({ key, url });
       throw connectTimeout;
     }) as never;
-    await expect(fast.run!(ctx as never)).rejects.toThrow(/^stations: fetch failed \(UND_ERR_CONNECT_TIMEOUT\); skipped 10 groups/);
+    await expect(fast.run!(ctx as never)).rejects.toThrow(/^active: fetch failed \(UND_ERR_CONNECT_TIMEOUT\); skipped 3 groups/);
     expect(ctx.calls).toHaveLength(1);
-    expect(await readBackoff(ctx.store, 'celestrak:starlink')).toBeUndefined();
+    expect(await readBackoff(ctx.store, 'celestrak:cosmos-2251-debris')).toBeUndefined();
   });
 
   it('stays off the network in later runs while a connect-error gate is stored, using the stale cache rows for the skipped groups', async () => {
     const ctx = fakeCtx();
-    await ctx.store.put(backoffKey('celestrak:stations'), { failures: 1, notBefore: Date.now() + 3600_000, message: 'fetch failed (UND_ERR_CONNECT_TIMEOUT)' }, 1e9);
-    await ctx.store.put('celestrak:starlink', parseOmmJson(fixture('celestrak-starlink.json')), 1, 0); // long expired
+    await ctx.store.put(backoffKey('celestrak:active'), { failures: 1, notBefore: Date.now() + 3600_000, message: 'fetch failed (UND_ERR_CONNECT_TIMEOUT)' }, 1e9);
+    await ctx.store.put('celestrak:cosmos-2251-debris', parseOmmJson(fixture('celestrak-cosmos-2251-debris.json')), 1, 0); // long expired
     await fast.run!(ctx as never);
     expect(ctx.calls).toEqual([]);
-    expect(ctx.upserted.some((e) => e.group === 'starlink')).toBe(true);
-    expect(ctx.health.note).toMatch(/stations: waiting until \d\d:\d\dZ.*skipped 10 groups.*starlink \(cache\)/);
+    expect(ctx.upserted.some((e) => e.group === 'cosmos-2251-debris')).toBe(true);
+    expect(ctx.health.note).toMatch(/active: waiting until \d\d:\d\dZ.*skipped 3 groups.*cosmos-2251-debris \(cache\)/);
   });
 
   it('a stored 403 gate on one group does not stop the groups after it', async () => {
     const ctx = fakeCtx();
-    await ctx.store.put(backoffKey('celestrak:starlink'), { failures: 1, notBefore: Date.now() + 3600_000, message: 'HTTP 403' }, 1e9);
+    await ctx.store.put(backoffKey('celestrak:active'), { failures: 1, notBefore: Date.now() + 3600_000, message: 'HTTP 403' }, 1e9);
     await fast.run!(ctx as never);
-    expect(ctx.calls.map((c) => c.key)).toContain('celestrak:gps-ops');
+    expect(ctx.calls.map((c) => c.key)).toContain('celestrak:fengyun-1c-debris');
   });
 
 
@@ -416,16 +434,16 @@ describe('celestrak connector run', () => {
 
   it('treats a 304 (a cache hit with a fresh timestamp) as success: gate cleared, data kept, no partial note', async () => {
     const ctx = fakeCtx();
-    const cached = parseOmmJson(fixture('celestrak-starlink.json'));
-    await ctx.store.put('celestrak:starlink', cached, 1000, 0);
-    await ctx.store.put(backoffKey('celestrak:starlink'), { failures: 1, notBefore: 1 }, 1e9); // expired gate
+    const cached = parseOmmJson(fixture('celestrak-active.json'));
+    await ctx.store.put('celestrak:active', cached, 1000, 0);
+    await ctx.store.put(backoffKey('celestrak:active'), { failures: 1, notBefore: 1 }, 1e9); // expired gate
     const base = ctx.cachedFetch as (k: string, u: string, t: number, p: (x: string) => unknown) => Promise<unknown>;
     ctx.cachedFetch = (async (key: string, url: string, ttl: number, parse: (x: string) => unknown) =>
-      key === 'celestrak:starlink'
+      key === 'celestrak:active'
         ? { value: cached, fromCache: true, stale: false, fetchedAt: Date.now() }
         : base(key, url, ttl, parse)) as never;
     await fast.run!(ctx as never);
-    expect(await readBackoff(ctx.store, 'celestrak:starlink')).toBeUndefined();
+    expect(await readBackoff(ctx.store, 'celestrak:active')).toBeUndefined();
     expect(ctx.upserted.some((e) => e.group === 'starlink')).toBe(true);
     expect(ctx.health.note).toBeUndefined();
     expect(ctx.soft).toHaveLength(0);
@@ -459,7 +477,7 @@ describe('celestrak upstream routing', () => {
 });
 
 describe('celestrak through the real relay, limiter and http client', () => {
-  const OK = fixture('celestrak-stations.json');
+  const OK = fixture('celestrak-active.json');
   async function run(answer: (group: string) => Response, store = new MemoryKv()) {
     const prev = setUpstreams({ celestrak: { kind: 'relay', base: 'http://app.test/relay' } });
     try {
@@ -487,37 +505,37 @@ describe('celestrak through the real relay, limiter and http client', () => {
   }
   const repeat = (g: string) => new Response(`GP data has not updated since your last successful download of GROUP=${g}.`, { status: 403 });
 
-  it('one group refused as a repeat download does not stop the other ten or block the source', async () => {
-    const r = await run((g) => (g === 'stations' ? repeat(g) : new Response(OK)));
-    expect(r.asked).toHaveLength(11);
+  it('one group refused as a repeat download does not stop the other three or block the source', async () => {
+    const r = await run((g) => (g === 'active' ? repeat(g) : new Response(OK)));
+    expect(r.asked).toHaveLength(4);
     expect(r.block).toBeUndefined();
-    expect(r.soft).toEqual([expect.stringMatching(/^stations: CelesTrak already sent this group/)]);
-    const gate = (await readBackoff(r.store, 'celestrak:stations'))!;
+    expect(r.soft).toEqual([expect.stringMatching(/^active: CelesTrak already sent this group/)]);
+    const gate = (await readBackoff(r.store, 'celestrak:active'))!;
     expect(gate.notBefore - Date.now()).toBeLessThanOrEqual(3600_000);
-    expect(await readBackoff(r.store, 'celestrak:starlink')).toBeUndefined();
+    expect(await readBackoff(r.store, 'celestrak:cosmos-2251-debris')).toBeUndefined();
   });
 
   it('every group refused as a repeat download is asked once and sets no 24 h stop', async () => {
     const r = await run(repeat);
-    expect(r.asked).toHaveLength(11);
+    expect(r.asked).toHaveLength(4);
     expect(r.block).toBeUndefined();
     expect(r.error).toMatch(/already sent this group/);
   });
 
   it('an unreachable CelesTrak ends the run after one request with the short gate, not the 24 h stop', async () => {
     const r = await run(() => { throw new TypeError('fetch failed'); });
-    expect(r.asked).toEqual(['stations']);
+    expect(r.asked).toEqual(['active']);
     expect(r.block).toBeUndefined();
-    expect((await readBackoff(r.store, 'celestrak:stations'))!.notBefore - Date.now()).toBeLessThanOrEqual(30 * 60_000);
+    expect((await readBackoff(r.store, 'celestrak:active'))!.notBefore - Date.now()).toBeLessThanOrEqual(30 * 60_000);
   });
 
   it('a real 403 still blocks the source, and a block of the old rules is dropped once', async () => {
     const r = await run(() => new Response('Your IP is blocked', { status: 403 }));
-    expect(r.asked).toEqual(['stations']);
+    expect(r.asked).toEqual(['active']);
     expect(r.block).toBeGreaterThan(Date.now() + 2.9 * 3600_000);
     expect((await run(() => new Response(OK), r.store)).asked).toEqual([]); // still held
     await r.store.put('celestrak-upstream', 'relay', 1e9); // as the version before stored it
-    expect((await run(() => new Response(OK), r.store)).asked).toHaveLength(11);
+    expect((await run(() => new Response(OK), r.store)).asked).toHaveLength(4);
     expect(await r.store.get(limitKey('celestrak'))).toBeDefined();
   });
 });

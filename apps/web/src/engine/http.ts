@@ -36,6 +36,8 @@ export interface RequestOptions {
   waitMs?: number;
   /** serve only what the cache holds, even a stale copy, and never touch the network (a follower tab that another tab feeds) */
   cacheOnly?: boolean;
+  /** cut the request after this long (default the instance's `timeoutMs`), for a large download */
+  timeoutMs?: number;
 }
 
 export interface Cached<T> {
@@ -101,7 +103,7 @@ export class Http {
     try {
       const r = await guardedFetch(this.limiter, source, url, {
         headers: requestHeaders(headers),
-        signal: AbortSignal.timeout(this.opts.timeoutMs ?? TIMEOUT_MS),
+        signal: AbortSignal.timeout(ro.timeoutMs ?? this.opts.timeoutMs ?? TIMEOUT_MS),
       }, { mode: ro.mode ?? 'poll', fetch: this.opts.fetch, waitMs: ro.waitMs });
       if ('limited' in r) throw new LimitedError(source, r.retryAt, r.reason, r.kind, r.blockKind);
       return { res: r.response, body: await r.response.text() };

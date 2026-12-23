@@ -44,7 +44,7 @@ const mast = (target: string) =>
 const HZ_OK = JSON.stringify({ result: 'header\n$$SOE\n2461000.5, A.D. 2026-Dec-13 00:00:00.0000, 1, 2, 3, 4, 5, 6,\n$$EOE\n' });
 const hzOk = () => new Response(HZ_OK, { status: 200, headers: { 'content-type': 'application/json' } });
 const group = (g: string) => `https://celestrak.org/NORAD/elements/gp.php?GROUP=${g}&FORMAT=json`;
-const CT = group('stations');
+const CT = group('active');
 const WAYPOINTS = 'https://mars.nasa.gov/mmgis-maps/M20/Layers/json/M20_waypoints.json';
 const WAYPOINTS_OK = '{"type":"FeatureCollection","features":[]}';
 const json = (body: string, init: ResponseInit = {}) => new Response(body, { status: 200, headers: { 'content-type': 'application/json' }, ...init });
@@ -313,7 +313,7 @@ describe('relay cache: upstream trouble', () => {
     expect(first.status).toBe(429);
     expect(first.headers.get('retry-after')).toBe('7200');
     expect(first.headers.get('cache-control')).toBe('no-store');
-    const other = await relay(get(group('starlink')));
+    const other = await relay(get(group('iridium-33-debris')));
     expect(other.status).toBe(503);
     expect(Number(other.headers.get('retry-after'))).toBe(7200);
     expect(calls).toHaveLength(1);
@@ -325,11 +325,11 @@ describe('relay cache: upstream trouble', () => {
   it('a CelesTrak repeat-download 403 holds back only that group (409), a real 403 the whole source', async () => {
     const repeat = (g: string) => new Response(`GP data has not updated since your last successful download of GROUP=${g}.`, { status: 403 });
     let refuse = true;
-    const { relay, calls, clock } = setup((url) => (refuse && url.includes('GROUP=stations') ? repeat('stations') : json('[{"OBJECT_NAME":"X"}]')));
+    const { relay, calls, clock } = setup((url) => (refuse && url.includes('GROUP=active') ? repeat('active') : json('[{"OBJECT_NAME":"X"}]')));
     const first = await relay(get(CT));
     expect(first.status).toBe(409);
     expect(first.headers.get('retry-after')).toBe('3600');
-    expect((await relay(get(group('starlink')))).status).toBe(200);
+    expect((await relay(get(group('iridium-33-debris')))).status).toBe(200);
     expect((await relay(get(CT))).status).toBe(409); // held: no second upstream call
     expect(calls).toHaveLength(2);
     refuse = false;
@@ -340,7 +340,7 @@ describe('relay cache: upstream trouble', () => {
     expect((await relay(get(CT))).status).toBe(200); // the stale copy
     const blocked = setup(() => new Response('Your IP is blocked', { status: 403 }));
     expect((await blocked.relay(get(CT))).status).toBe(403);
-    expect((await blocked.relay(get(group('starlink')))).status).toBe(503);
+    expect((await blocked.relay(get(group('iridium-33-debris')))).status).toBe(503);
   });
 
   it('uses the source floor when Retry-After is shorter, and does not back off other sources', async () => {
@@ -394,7 +394,7 @@ describe('relay cache: what the upstream sees and says', () => {
     const t = (ra: string | null) => setup(() => new Response('x', { status: 429, headers: ra === null ? {} : { 'retry-after': ra } }));
     const huge = t('999999999');
     expect((await huge.relay(get(CT))).headers.get('retry-after')).toBe(String(6 * 3600));
-    expect((await huge.relay(get(group('starlink')))).headers.get('retry-after')).toBe(String(6 * 3600));
+    expect((await huge.relay(get(group('iridium-33-debris')))).headers.get('retry-after')).toBe(String(6 * 3600));
     const date = t(new Date(T0 + 30 * 24 * HOUR).toUTCString());
     expect((await date.relay(get(CT))).headers.get('retry-after')).toBe(String(6 * 3600));
     for (const bad of ['soon', '-5', '0', 'NaN', '1e99', '']) {
@@ -515,10 +515,10 @@ describe('relay cache: per-request headers on a cached answer', () => {
 describe('relay cache: redirects are re-checked', () => {
   it('follows a redirect inside the same source and caches the final answer', async () => {
     const { relay, calls } = setup((url) =>
-      url.includes('GROUP=stations') ? new Response(null, { status: 302, headers: { location: 'https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink&FORMAT=json' } }) : json('[{"x":1}]'),
+      url.includes('GROUP=active') ? new Response(null, { status: 302, headers: { location: 'https://celestrak.org/NORAD/elements/gp.php?GROUP=iridium-33-debris&FORMAT=json' } }) : json('[{"x":1}]'),
     );
-    expect((await relay(get(group('stations')))).status).toBe(200);
-    await relay(get(group('stations')));
+    expect((await relay(get(group('active')))).status).toBe(200);
+    await relay(get(group('active')));
     expect(calls).toHaveLength(2);
   });
 

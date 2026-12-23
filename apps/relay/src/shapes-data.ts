@@ -91,4 +91,4 @@ export const MAST_TARGETS: readonly string[] = ['JUPITER', 'SATURN', 'MARS', 'UR
 export const MAST_WINDOW_YEARS = 4;
 
 // the CelesTrak groups the app downloads (connectors/celestrak.ts, FETCH_ORDER), checked by the same test
-export const CELESTRAK_GROUPS: readonly string[] = ['stations', 'starlink', 'active', 'cosmos-2251-debris', 'iridium-33-debris', 'fengyun-1c-debris', 'gps-ops', 'glo-ops', 'galileo', 'beidou', 'amateur'];
+export const CELESTRAK_GROUPS: readonly string[] = ['active', 'cosmos-2251-debris', 'iridium-33-debris', 'fengyun-1c-debris'];

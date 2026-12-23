@@ -125,11 +125,11 @@ describe('made-up requests are refused', () => {
 
   it('CelesTrak: an unknown group, another format, extra parameters', () => {
     for (const bad of [
-      'https://celestrak.org/NORAD/elements/gp.php?GROUP=nope&FORMAT=json', 'https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=csv',
-      'https://celestrak.org/NORAD/elements/gp.php?GROUP=stations', 'https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json&x=1',
-      'https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=json', 'https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&GROUP=active&FORMAT=json',
+      'https://celestrak.org/NORAD/elements/gp.php?GROUP=nope&FORMAT=json', 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=csv',
+      'https://celestrak.org/NORAD/elements/gp.php?GROUP=active', 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=json&x=1',
+      'https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=json', 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&GROUP=active&FORMAT=json',
     ]) expect(celestrakShape(new URL(bad), 0), bad).toBeNull();
-    expect(celestrakShape(new URL(celestrakUrl('stations')), 0)).toBe('celestrak stations');
+    expect(celestrakShape(new URL(celestrakUrl('active')), 0)).toBe('celestrak active');
   });
 
   it('MMGIS: only the two files, no query', () => {
