@@ -221,6 +221,15 @@ describe('the focus in the store: selectedId, frame, lock, follow', () => {
   describe('focusLaunch', () => {
     const launch = (extra: Partial<Launch>): Launch => ({ id: 'l1', name: 'L', entityId: 'nope', net: '2026-11-01T00:00:00Z', ...extra }) as Launch;
 
+    it('puts an unlocked frame back on the Earth, so the ascent is not drawn relative to the body looked at before', () => {
+      st().selectObject('body-moon');
+      st().focusLaunch(launch({ entityId: 'iss' }));
+      expect(focusState()).toEqual({ selectedId: 'iss', frame: EARTH_CENTRE, frameLocked: false, follow: true });
+      st().setFrame('body-moon', true);
+      st().focusLaunch(launch({ entityId: 'iss' }));
+      expect(focusState()).toEqual({ selectedId: 'iss', frame: 'body-moon', frameLocked: true, follow: true });
+    });
+
     it('a launch with an entity is selectObject of it', () => {
       st().focusLaunch(launch({ entityId: 'iss' }));
       expect(focusState()).toEqual({ selectedId: 'iss', frame: 'body-earth', frameLocked: false, follow: true });

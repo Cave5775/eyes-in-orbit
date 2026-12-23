@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { MARK_EYE_D } from '../lib/mark';
 import { DEV_OPTIONS, atDevDefaults, commitDraft, type NumberOption } from '../lib/dev-options';
 import { useDevOptions } from '../state/dev-options';
 import { useDismiss } from './hooks';
 
 /**
- * The top bar's EyesInOrbit icon: its inner circle is a button that opens the "Developer options" popout. Nothing marks it at rest
+ * The top bar's EyesInOrbit icon: the eye in its ring is a button that opens the "Developer options" popout. Nothing marks it at rest
  * (only the pointer cursor on hover and the focus ring); Esc and an outside click close it. The options come from `lib/dev-options.ts`.
  */
 export function BrandIcon() {
@@ -22,8 +23,8 @@ export function BrandIcon() {
           ref={button} className="dev-hit" role="button" tabIndex={0} aria-label="Developer options" aria-expanded={open} aria-haspopup="dialog"
           onClick={() => setOpen((o) => !o)}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen((o) => !o); } }}>
-          <circle cx="8" cy="8" r="3.6" fill="transparent" />
-          <circle cx="8" cy="8" r="2" fill="currentColor" />
+          <circle cx="8" cy="8" r="4.5" fill="transparent" />
+          <path d={MARK_EYE_D} fill="currentColor" fillRule="evenodd" />
         </g>
       </svg>
       {open && <Panel />}

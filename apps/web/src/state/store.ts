@@ -418,7 +418,11 @@ export const useStore = create<State>((set, get) => ({
   },
   focusLaunch(launch) {
     const s = get();
-    if (s.entities.has(launch.entityId)) s.selectObject(launch.entityId);
+    if (s.entities.has(launch.entityId)) {
+      // an ascent is flown from the Earth: seen from a frame left on the Moon, say, its path would be drawn as motion relative to that
+      if (!s.frameLocked) set({ frame: EARTH_CENTRE });
+      s.selectObject(launch.entityId);
+    }
     else if (launch.pad) {
       s.selectObject(null);
       set({ follow: true, focus: { lat: launch.pad.latitude, lon: launch.pad.longitude, nonce: ++nonce } });

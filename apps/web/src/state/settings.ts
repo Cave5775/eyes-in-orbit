@@ -1,5 +1,6 @@
 import { DEFAULT_SKIN } from '../lib/skin';
 import { DEFAULT_SKY_TRANSITION } from '../lib/sky-transition';
+import { useHints } from './hints';
 import { usePlayerPrefs } from './player';
 import { useSkin } from './skin';
 import { useView } from './view';
@@ -17,12 +18,13 @@ export function restoreDefaults(): void {
   resetLayout();
   useWorkspace.getState().setMakeWay(true);
   useBoot.getState().setEnabled(true);
+  useHints.getState().setOn(true); // the hints already had stay had (Show again is its own button)
   useSkin.getState().setSkin(DEFAULT_SKIN);
 }
 
 /** Whether every choice `restoreDefaults` covers is already at its default. */
 export function atDefaults(): boolean {
   const v = useView.getState();
-  return v.detail && v.surfaceAuto && v.smoothCamera && v.skyTransition === DEFAULT_SKY_TRANSITION && !usePlayerPrefs.getState().nativeControls && atDefaultLayout() && useWorkspace.getState().makeWay && useBoot.getState().enabled
+  return v.detail && v.surfaceAuto && v.smoothCamera && v.skyTransition === DEFAULT_SKY_TRANSITION && !usePlayerPrefs.getState().nativeControls && atDefaultLayout() && useWorkspace.getState().makeWay && useBoot.getState().enabled && useHints.getState().on
     && useSkin.getState().skin === DEFAULT_SKIN;
 }

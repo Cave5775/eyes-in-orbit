@@ -8,7 +8,7 @@ import { listComparator, loadSortMode, saveSortMode, SORT_MODES, parseSortMode, 
 import { colorKeyOf, kindLabel } from '../lib/entity';
 import { browseOrder, facetCounts, searchHitOf, type SearchHit } from '../lib/filters';
 import {
-  afterPick, isImeKey, isSearching, moveHighlight, pendingQuery, pickedResult, searchKeyAction, searchRows, searchSource, searchTagTerms, searchTextOf,
+  afterPick, isImeKey, isSearching, moveHighlight, pendingQuery, pickedResult, searchKeyAction, searchRows, searchSource, searchTagTerms, searchTextOf, takeEnter,
 } from '../lib/search-pending';
 import { SERVER_SEARCH_MIN } from '../lib/text-match';
 import { typeOf } from '../lib/view-class';
@@ -397,10 +397,8 @@ export function EntityBrowser() {
       // still awaited (a server-ranked catalogue) the Enter waits for it: it takes that text's first result, never an older text's
       e.preventDefault();
       setSearchText(typed);
-      if (source.ready) {
-        const id = pickedResult(searchList, searchResults, hi);
-        if (id) pickResult(id);
-      } else setEnterFor(typed);
+      if (source.ready) takeEnter(pickedResult(searchList, searchResults, hi), pickResult, inputRef.current);
+      else setEnterFor(typed);
     } else if (e.key === 'Backspace' && backspaceRemovesChip(input, e.currentTarget.selectionStart, e.currentTarget.selectionEnd, chips.length)) {
       // nothing in front of the caret to delete: the chip before the field goes (the typed text stays)
       e.preventDefault();
@@ -412,8 +410,7 @@ export function EntityBrowser() {
   useEffect(() => {
     if (enterFor === null || enterFor !== typed || !source.ready) return;
     setEnterFor(null);
-    const id = pickedResult(searchList, searchResults, -1);
-    if (id) pickResult(id);
+    takeEnter(pickedResult(searchList, searchResults, -1), pickResult, inputRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the arrival of the results matters
   }, [enterFor, source.ready, searchResults]);
   /** CLEAR: the applied chips and text and the typed search; the hidden groups stay (SHOW ALL) */
@@ -602,6 +599,9 @@ export function EntityBrowser() {
           {(filtering || input !== '') && <button className="chip clear" onClick={clearAll} title="Clear the search: the chips and the typed text (hidden groups stay)">Clear</button>}
         </div>
       </div>
+      {searching && source.ready && searchList.length > 0 && (
+        <div className="search-hint"><kbd>Enter</kbd> selects the marked or best match. Filter shows only the matches on the globe.</div>
+      )}
       {searching ? (
         !source.ready ? (
           <div className="empty">Searching…</div>

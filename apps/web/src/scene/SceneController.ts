@@ -2120,6 +2120,21 @@ export class SceneController {
     return { x: this.stage.x + this.stage.w / 2, y: this.stage.y + this.stage.h / 2, r: Math.tan(Math.asin(RE / d)) * px };
   }
 
+  /**
+   * The opening's small Earth (ui/Boot.tsx): the finished picture is scaled as a whole, so that the disc lands at `at` (window px).
+   * The camera, the stage and everything composed for them stay as they are, so letting go is exact.
+   */
+  placeEarth(at: { x: number; y: number; r: number } | null): void {
+    const el = this.renderer.domElement, disc = at && this.earthDisc();
+    if (!at || !disc) {
+      el.style.transform = el.style.transformOrigin = '';
+      return;
+    }
+    const box = this.container.getBoundingClientRect(), k = at.r / disc.r;
+    el.style.transformOrigin = '0 0';
+    el.style.transform = `translate(${at.x - box.left - disc.x * k}px, ${at.y - box.top - disc.y * k}px) scale(${k})`;
+  }
+
   // ------------------------------------------------------------------ frame loop
 
   private frame(): void {

@@ -16,6 +16,7 @@ A mission control for spaceflight that runs in the browser. It pulls public feed
 - **Track the ISS**: live position and solar array angles on a 3D model.
 - **Pick a look**: four skins (Orbit, Classic, Terminal and a 1960s mission-control console) in Settings.
 - **Arrange it your way**: every panel and stream window can be docked left, right or along the bottom, floated, folded or closed. The Layout menu has ready-made arrangements and keeps your own, and the globe moves into the part of the screen that is left.
+- **Learn as you go**: no tour. A one-line hint now and then about what you are doing, each shown once; switch them off or bring them back in Settings.
 - **Work offline**: data cached in the browser keeps working without a network, and `?mock=1` runs the app on synthetic data.
 
 ## Quick start
@@ -52,8 +53,8 @@ API keys (Space-Track, Launch Library, ESA DISCOS) are entered in the app and st
 | Drag the timeline (bottom) / wheel on it | Move through time / zoom the scale; click a launch flag to go to that launch |
 | `Z` | Put the panels away, and bring them back |
 | Layout menu (top bar) | Ready-made layouts, save your own |
-| View menu (top bar) | Labels, shading, highlight, scope, legend and which panels are shown |
-| Settings (top bar gear) | Skin, close-up imagery, opening animation, surface view default, YouTube controls, layout reset, restore defaults |
+| View menu (top bar) | Tiles: labels, shading, legend, headlines, what is drawn and which panels are shown |
+| Settings (top bar gear) | Skin, close-up imagery, opening animation, surface view default, sky view transition, YouTube controls, layout reset, hints (on or off, show again), restore defaults |
 | `H` or `?` | Show all controls in the app |
 
 ## Where the data comes from

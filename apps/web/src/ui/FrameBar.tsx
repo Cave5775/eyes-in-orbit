@@ -17,7 +17,7 @@ export function FrameBar() {
   const last = frame.crumbs.length - 1;
   return (
     <div className={frame.locked ? 'frame-bar locked' : 'frame-bar'} role="navigation" aria-label="Frame of reference">
-      <span className="frame-label" title="Frame of reference: trails, paths and range / speed readouts are relative to this centre (orbit lines are always round what the object orbits)">Frame</span>
+      <span className="frame-label" title="What trails, paths, distances and speeds are measured from">Frame</span>
       <ol className="frame-crumbs">
         {frame.crumbs.map((c, i) => {
           const usable = entities.has(c.id);

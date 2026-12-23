@@ -64,6 +64,16 @@ export function moveHighlight(cur: number, key: 'ArrowDown' | 'ArrowUp', count: 
 export const pickedResult = <T extends { id: string }>(displayed: readonly T[], ranked: readonly T[], highlight: number): string | undefined =>
   (displayed[highlight] ?? ranked[0])?.id;
 
+/**
+ * An Enter in the field that picks a result also lets go of the field, so the next keys are hotkeys again and not typing (the
+ * Enter hotkey brings the field back, lib/focus-search.ts). With nothing to pick the field keeps focus.
+ */
+export function takeEnter(id: string | undefined, pick: (id: string) => void, field: { blur(): void } | null): void {
+  if (!id) return;
+  pick(id);
+  field?.blur();
+}
+
 export interface SearchSourceInput<T> {
   typed: string;
   /** the text the store has looked up for the search, and its answer (null while it is awaited) */

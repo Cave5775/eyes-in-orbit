@@ -8,6 +8,7 @@ import { useStore } from './state/store';
 import { useView } from './state/view';
 import { useWorkspace } from './state/workspace';
 import { Boot } from './ui/Boot';
+import { Hint } from './ui/Hint';
 import { PerfOverlay } from './ui/PerfOverlay';
 import { SceneView } from './ui/SceneView';
 import { TimeBar } from './ui/TimeBar';
@@ -61,6 +62,7 @@ export function App() {
       <Workspace />
       <TopBar />
       <TimeBar />
+      <Hint />
       <PerfOverlay />
       <Boot />
     </div>

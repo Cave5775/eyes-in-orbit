@@ -46,6 +46,10 @@ export interface CameraCommands {
   intro(): void;
   /** where the Earth's disc is on the canvas, CSS px; null when it is not what the camera shows from afar */
   earthDisc(): { x: number; y: number; r: number } | null;
+  /** draw the scene small (or large) so that the Earth's disc sits at `at`, window px (ui/Boot.tsx); null, or no disc: as it is */
+  placeEarth(at: { x: number; y: number; r: number } | null): void;
+  /** the Earth has its map (at least the first-run preview) */
+  earthDrawn(): boolean;
 }
 
 /** Make sure the record has a live provider on the main thread (the scene does this too; panels must not race it). */

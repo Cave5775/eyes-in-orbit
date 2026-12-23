@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { ASPECT_H, ASPECT_W, FLOAT_HEAD_PX, resizeRect, shownRect, viewportNow, type FloatWindow } from '../lib/floating';
 import {
-  COMPACT_W, DOCK_SPEC, HEAD_H, PANELS, PANEL_IDS, RAIL_H, TIME_H, TOP_H, clampFree, clearOf, dockWindow, dropTarget, freeWindow, isStream, placeOf, removeWindow, setDockSize, setFolded, setShare,
+  COMPACT_W, DOCK_SPEC, HEAD_H, PANELS, PANEL_IDS, RAIL_H, TIME_H, TOP_H, clampFree, clearOf, dockWindow, dropTarget, freeWindow, isStream, liftedSize, placeOf, removeWindow, setDockSize, setFolded, setShare,
   solve, streamId, streamUrl, toFront, withoutStreams, type DockId, type DropTarget, type PanelId, type Rect, type SolveContext, type Split, type StreamId, type Viewport, type WinId, type Workspace as Ws,
 } from '../lib/workspace';
 import { useStore } from '../state/store';
@@ -21,9 +21,9 @@ const PANEL_VIEW: Record<PanelId, ReactNode> = {
 interface Frame { rect: Rect; dock: DockId | null; folded: boolean; z: number }
 interface Drag { id: WinId; rect: Rect; target: DropTarget | null }
 
-/** A window let go of a dock is this wide at most, px, so it does not cover what it was beside. */
-const LIFT_W = 400;
 const LEAVE_MS = 220;
+/** controls in a title bar: a press on one of them is not a drag of the window */
+const HEAD_CONTROLS = 'select, button, input, a';
 /** the free windows start here; a dragged one is above them all */
 const Z_FREE = 10, Z_DRAG = 38;
 
@@ -145,14 +145,7 @@ export function Workspace() {
       update((w) => (placeOf(w, id) === 'free' ? toFront(w, id) : freeWindow(w, id)));
     } else update((w) => (placeOf(w, id) === 'free' ? toFront({ ...w, free: { ...w.free, [id]: { ...w.free[id]!, ...rect, h: w.free[id]!.folded ? w.free[id]!.h : rect.h } } }, id) : freeWindow(w, id, rect)));
   };
-  const lifted = (id: WinId, from: Frame, vpNow: Viewport): { w: number; h: number } => {
-    if (from.dock === null) return from.rect;
-    if (isStream(id)) {
-      const w = Math.min(now.current.floats.find((f) => f.url === streamUrl(id))?.w ?? LIFT_W, vpNow.w * 0.5);
-      return { w, h: Math.round((w * ASPECT_H) / ASPECT_W) + HEAD_H };
-    }
-    return { w: Math.min(LIFT_W, Math.max(from.rect.w, PANELS[id].min.w)), h: Math.min(PANELS[id].free.h, Math.max(from.rect.h, PANELS[id].min.h)) };
-  };
+  const lifted = (id: WinId, from: Frame, vpNow: Viewport) => liftedSize(id, from, vpNow, isStream(id) ? now.current.floats.find((f) => f.url === streamUrl(id))?.w : undefined);
 
   const startMove = (id: WinId, e: PointerEvent) => {
     if (e.button !== 0 || compact && !isStream(id)) return;
@@ -166,7 +159,7 @@ export function Workspace() {
       if (!cur && Math.hypot(m.clientX - sx, m.clientY - sy) < 5) return;
       const { ws: w, vp: v, ctx: c } = now.current;
       const rest = solve(removeWindow(w, id), v, c);
-      const target = m.shiftKey ? null : dropTarget(rest, v, m.clientX, m.clientY);
+      const target = m.shiftKey ? null : dropTarget(rest, v, m.clientX, m.clientY, from.dock === null);
       cur = { id, rect: clampFree({ x: m.clientX - gx, y: m.clientY - gy, ...size }, v), target };
       setDrag(cur);
     }, (cancelled) => {
@@ -310,11 +303,11 @@ function Win({ id, name, frame, dragging, actions, children, onMove, onSize, onR
       onPointerDownCapture={onRaise}
       onPointerDown={(e) => {
         const t = e.target as HTMLElement;
-        if (t.closest('.panel-head') && !t.closest('button, select, input, a')) onMove(e);
+        if (t.closest('.panel-head') && !t.closest(HEAD_CONTROLS)) onMove(e);
       }}
       onDoubleClick={(e) => {
         const t = e.target as HTMLElement;
-        if (t.closest('.panel-head') && !t.closest('button, select, input, a')) shown.actions.fold(!f.folded);
+        if (t.closest('.panel-head') && !t.closest(HEAD_CONTROLS)) shown.actions.fold(!f.folded);
       }}>
       <div className="win-in">
         <WindowContext.Provider value={shown.actions}>{children}</WindowContext.Provider>

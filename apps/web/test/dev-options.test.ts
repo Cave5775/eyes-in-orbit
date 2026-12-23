@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DEV_OPTIONS_KEY, atDevDefaults, clampNumber, commitDraft, defaultValues, loadDevValues, parseValue, saveDevValues, type DevOptionDef, type DevStorage, type NumberOption,
+  DEV_OPTIONS_KEY, TECH_READOUTS, atDevDefaults, clampNumber, commitDraft, defaultValues, loadDevValues, parseValue, saveDevValues, type DevOptionDef, type DevStorage, type NumberOption,
 } from '../src/lib/dev-options';
 import { createDevOptionsStore } from '../src/state/dev-options';
 
@@ -89,5 +89,11 @@ describe('commitDraft (a number field commits on blur or Enter)', () => {
     expect(commitDraft(num, '', 0.7)).toBe(0.7);
     expect(commitDraft(num, '.', 0.7)).toBe(0.7);
     expect(commitDraft(num, 'abc', 0.7)).toBe(0.7);
+  });
+});
+
+describe('technical readouts', () => {
+  it('start off: the scene shows the calm readouts', () => {
+    expect(defaultValues()[TECH_READOUTS]).toBe(false);
   });
 });

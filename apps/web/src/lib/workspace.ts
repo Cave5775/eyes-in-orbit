@@ -320,19 +320,42 @@ export function clampFree(r: Rect, vp: Viewport): Rect {
   return round({ x: clamp(r.x, 0, vp.w - w), y: clamp(r.y, TOP_H, vp.h - TIME_H - h), w, h });
 }
 
+/** A window let go of a dock is this wide at most, px, so it does not cover what it was beside. */
+export const LIFT_W = 400;
+
+/**
+ * The size a dragged or released window has: a free one keeps its own, one leaving a dock takes a free window's. A size only,
+ * never the rect it came from: callers spread it after the pointer's x and y, which an x and y in here would overwrite.
+ */
+export function liftedSize(id: WinId, from: { rect: Rect; dock: DockId | null }, vp: Viewport, streamW = LIFT_W): { w: number; h: number } {
+  if (from.dock === null) return { w: from.rect.w, h: from.rect.h };
+  if (isStream(id)) {
+    const w = Math.min(streamW, vp.w * 0.5);
+    return { w, h: Math.round((w * 9) / 16) + HEAD_H };
+  }
+  return { w: Math.min(LIFT_W, Math.max(from.rect.w, PANELS[id].min.w)), h: Math.min(PANELS[id].free.h, Math.max(from.rect.h, PANELS[id].min.h)) };
+}
+
 /** Where a window would go in a dock: before which of its windows (null: last). Not an index, because a dock can hold windows that take no room now. */
 export interface DropTarget { dock: DockId; before: WinId | null }
 
-/** Where a dragged window would dock: the pointer is over a dock, or at an edge that has none. `solved` is the workspace without the window. */
-export function dropTarget(solved: Solved, vp: Viewport, px: number, py: number): DropTarget | null {
+/**
+ * Where a dragged window would dock: the pointer is over a dock, or at an edge that has none. A window that was already free is
+ * being moved about, often across the docks, so for it only a deliberate move counts: to the screen's edge, or onto the title bar
+ * of a docked window. `solved` is the workspace without the window.
+ */
+export function dropTarget(solved: Solved, vp: Viewport, px: number, py: number, wasFree = false): DropTarget | null {
   if (vp.w <= COMPACT_W || py < TOP_H || py > vp.h) return null;
   const of = (d: DockId) => [...solved.docked].filter(([, r]) => r.dock === d).map(([id, r]) => ({ id, ...r }));
   const span = (rs: Rect[]) => ({ x0: Math.min(...rs.map((r) => r.x)), x1: Math.max(...rs.map((r) => r.x + r.w)), y0: Math.min(...rs.map((r) => r.y)) });
   const before = (rs: (Rect & { id: WinId })[], at: number, axis: 'x' | 'y') => rs.find((r) => at <= r[axis] + (axis === 'x' ? r.w : r.h) / 2)?.id ?? null;
   const l = of('left'), r = of('right'), b = of('bottom');
-  if (l.length ? px < span(l).x1 : px < EDGE_PX) return { dock: 'left', before: before(l, py, 'y') };
-  if (r.length ? px > span(r).x0 : px > vp.w - EDGE_PX) return { dock: 'right', before: before(r, py, 'y') };
-  if (b.length ? py > span(b).y0 : py > vp.h - TIME_H - EDGE_PX) return { dock: 'bottom', before: before(b, px, 'x') };
+  // over the title bar of one of the dock's windows
+  const head = (rs: Rect[]) => rs.some((w) => px >= w.x && px < w.x + w.w && py >= w.y && py < w.y + HEAD_H);
+  const over = (rs: Rect[], inside: () => boolean, edge: boolean) => (wasFree ? edge || head(rs) : rs.length ? inside() : edge);
+  if (over(l, () => px < span(l).x1, px < EDGE_PX)) return { dock: 'left', before: before(l, py, 'y') };
+  if (over(r, () => px > span(r).x0, px > vp.w - EDGE_PX)) return { dock: 'right', before: before(r, py, 'y') };
+  if (over(b, () => py > span(b).y0, py > vp.h - TIME_H - EDGE_PX)) return { dock: 'bottom', before: before(b, px, 'x') };
   return null;
 }
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
-  GUT, HEAD_H, MAX_LAYOUTS, PANELS, PANEL_IDS, PRESETS, TIME_H, TOP_H, clampFree, clearOf, defaultWorkspace, dockWindow, dropTarget, freeWindow, openPanel,
+  GUT, HEAD_H, LIFT_W, MAX_LAYOUTS, PANELS, PANEL_IDS, PRESETS, TIME_H, TOP_H, clampFree, clearOf, defaultWorkspace, dockWindow, dropTarget, freeWindow, liftedSize, openPanel,
   parseLayouts, parseWorkspace, placeOf, removeWindow, sameLayout, setDockSize, setFolded, setShare, solve, splitLength, streamId, toFront, withoutStreams,
   type Rect, type SolveContext, type Workspace,
 } from '../src/lib/workspace';
@@ -101,6 +101,39 @@ describe('dropTarget', () => {
   it('makes a dock at an empty edge and nothing over the globe', () => {
     expect(dropTarget(s, VP, 1430, 300)).toEqual({ dock: 'right', before: null });
     expect(dropTarget(s, VP, 800, 300)).toBeNull();
+  });
+});
+
+describe('dragging a window that is already free', () => {
+  const from = { rect: { x: 660, y: 350, w: 400, h: 178 }, dock: null };
+  it('keeps its size only, so it goes where the pointer is', () => {
+    for (const id of ['launches', A] as const) {
+      const size = liftedSize(id, from, VP);
+      expect(size).toStrictEqual({ w: 400, h: 178 });
+      expect(clampFree({ x: 100, y: 200, ...size }, VP)).toEqual({ x: 100, y: 200, w: 400, h: 178 });
+    }
+  });
+  it('gives a window leaving a dock the size of a free one', () => {
+    const docked = { rect: { x: 316, y: 656, w: 1116, h: 178 }, dock: 'bottom' as const };
+    expect(liftedSize('launches', docked, VP)).toStrictEqual({ w: LIFT_W, h: 178 });
+    expect(liftedSize(A, docked, VP, 320)).toStrictEqual({ w: 320, h: 180 + HEAD_H });
+  });
+  it('crosses the docks without docking', () => {
+    const s = solve(defaultWorkspace(), VP, ctx());
+    for (const [x, y] of [[100, 300], [1200, 300], [700, 760]]) {
+      expect(dropTarget(s, VP, x, y), `docked window ${x},${y}`).not.toBeNull();
+      expect(dropTarget(s, VP, x, y, true), `free window ${x},${y}`).toBeNull();
+    }
+  });
+  it('docks at the screen edge or over the title bar of a docked window', () => {
+    const s = solve(defaultWorkspace(), VP, ctx());
+    expect(dropTarget(s, VP, 10, 300, true)?.dock).toBe('left');
+    expect(dropTarget(s, VP, 1430, 300, true)?.dock).toBe('right');
+    expect(dropTarget(s, VP, 700, VP.h - TIME_H - 10, true)?.dock).toBe('bottom');
+    for (const id of ['objects', 'selection', 'launches'] as const) {
+      const r = s.docked.get(id)!;
+      expect(dropTarget(s, VP, r.x + 80, r.y + 10, true), id).toEqual({ dock: r.dock, before: id });
+    }
   });
 });
 

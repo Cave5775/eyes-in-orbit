@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { sourceLabel } from '../lib/arrays';
 import { fmtDist, fmtPathWindow } from '../lib/format';
+import { TECH_READOUTS } from '../lib/dev-options';
 import { firstPersonReadout } from '../lib/first-person';
 import { CATEGORIES } from '../lib/browser-ui';
 import { colorKeyOf, kindLabel } from '../lib/entity';
@@ -20,6 +21,7 @@ import { hasTraverse } from '@eio/core';
 import { traverseRetryMs } from '../lib/traverse';
 import { clock, runtime, type CameraCommands } from '../state/runtime';
 import { jumpToSimTime } from '../state/seek';
+import { useDevOptions } from '../state/dev-options';
 import { leaveSkyView } from '../state/sky-flow';
 import { useSkin } from '../state/skin';
 import { useStore } from '../state/store';
@@ -91,6 +93,7 @@ export function SceneView() {
   const highlightPick = useCallback((id: string | null) => scene.current?.setPreview(id), []);
   const open = useWorkspace((s) => s.open);
   const showLegend = usePanels((s) => s.visible.legend);
+  const technical = useDevOptions((s) => s.values[TECH_READOUTS] === true);
   const selectedId = useStore((s) => s.selectedId);
 
   // the popup describes where objects were under the cursor: any selection change (a list click, the browser, a hotkey) retires it
@@ -217,6 +220,8 @@ export function SceneView() {
       setFirstPersonHold: (on) => ctl.setFirstPersonHold(on),
       intro: () => ctl.intro(),
       earthDisc: () => ctl.earthDisc(),
+      placeEarth: (at) => ctl.placeEarth(at),
+      earthDrawn: () => ctl.earthBaseMap() !== null,
     };
     runtime.camera = camera;
     if (import.meta.env.DEV) (window as unknown as { __eio?: unknown }).__eio = { ctl, store, runtime, clock, view: useView };
@@ -394,11 +399,13 @@ export function SceneView() {
               >
                 {stats.scope.rendered.toLocaleString('en-US')} of {stats.scope.total.toLocaleString('en-US')} drawn · {scopeLabel(stats.scope.focus, stats.scope.mode)}
               </span>
-              <span title="Satellites propagated with SGP4 in the worker, plus objects propagated on the main thread">
-                {stats.satCount.toLocaleString('en-US')} SGP4, {stats.dynCount} other
-              </span>
-              <span style={{ minWidth: '6ch' }}>{Math.round(stats.fps)} fps</span>
-              {stats.detail && (
+              {technical && (
+                <span title="Satellites propagated with SGP4 in the worker, plus objects propagated on the main thread">
+                  {stats.satCount.toLocaleString('en-US')} SGP4, {stats.dynCount} other
+                </span>
+              )}
+              {technical && <span style={{ minWidth: '6ch' }}>{Math.round(stats.fps)} fps</span>}
+              {technical && stats.detail && (
                 <span className="lit" title="Streamed close-up imagery over the base map: tile level (0.6 km per pixel at 6) and tiles received of the 4 x 4 window. Missing tiles show the base map.">
                   Close-up z{stats.detail.z} {stats.detail.ready}/{stats.detail.total}
                 </span>

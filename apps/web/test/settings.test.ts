@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { useHints } from '../src/state/hints';
 import { usePlayerPrefs } from '../src/state/player';
 import { atDefaults, restoreDefaults } from '../src/state/settings';
 import { useSkin } from '../src/state/skin';
@@ -30,6 +31,16 @@ describe('restore defaults', () => {
     restoreDefaults();
     expect(atDefaults()).toBe(true);
     expect(useView.getState().skyTransition).toBe('crossfade');
+  });
+
+  it('turns hints back on without bringing back the ones already had', () => {
+    restoreDefaults();
+    useHints.getState().learn('look');
+    useHints.getState().setOn(false);
+    expect(atDefaults()).toBe(false);
+    restoreDefaults();
+    expect(atDefaults()).toBe(true);
+    expect(useHints.getState().seen).toContain('look');
   });
 
   it('counts the skin: a skin other than orbit is not the default', () => {
