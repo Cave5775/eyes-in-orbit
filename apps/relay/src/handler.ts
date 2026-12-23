@@ -170,7 +170,7 @@ const SPACETRACK_QUERY_PREFIX = '/basicspacedata/query/';
 
 const FORWARD_REQUEST_HEADERS = ['content-type'];
 // DISCOS refuses a request without its API version; forwarded to discosweb only, with the Authorization header
-const DISCOS_ONLY_HEADERS = ['authorization', 'discosweb-apiversion'];
+const DISCOS_ONLY_HEADERS = ['authorization', 'discosweb-api-version'];
 const FORWARD_RESPONSE_HEADERS = ['content-type', 'last-modified', 'retry-after'];
 // what a browser on another origin may read: the forwarded ones, our cache headers and the rate-limit headers
 const EXPOSED_RESPONSE_HEADERS = [...FORWARD_RESPONSE_HEADERS, 'cache-control', 'age'];
@@ -761,7 +761,7 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
       const headers = new Headers({ allow: 'GET, HEAD, POST, OPTIONS' });
       if (originAllowed(req.headers.get('origin'))) {
         headers.set('access-control-allow-methods', 'GET, HEAD, POST, OPTIONS');
-        headers.set('access-control-allow-headers', 'accept, content-type, authorization, discosweb-apiversion');
+        headers.set('access-control-allow-headers', 'accept, content-type, authorization, discosweb-api-version');
         headers.set('access-control-max-age', '86400');
       }
       return new Response(null, { status: 204, headers });

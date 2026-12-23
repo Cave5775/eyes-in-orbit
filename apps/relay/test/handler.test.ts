@@ -138,13 +138,13 @@ describe('relay pass-through', () => {
   it('forwards authorization to discosweb only', async () => {
     const { f, calls } = fake([() => ok(), () => ok()]);
     const relay = createRelay({ fetch: f });
-    const headers = { authorization: 'Bearer tok', 'discosweb-apiversion': '2' };
+    const headers = { authorization: 'Bearer tok', 'discosweb-api-version': '2' };
     await relay(new Request(relayUrl('https://discosweb.esoc.esa.int/api/objects'), { headers }));
     await relay(new Request(relayUrl(HORIZONS), { headers }));
     expect(calls[0].headers.get('authorization')).toBe('Bearer tok');
-    expect(calls[0].headers.get('discosweb-apiversion')).toBe('2');
+    expect(calls[0].headers.get('discosweb-api-version')).toBe('2');
     expect(calls[1].headers.get('authorization')).toBeNull();
-    expect(calls[1].headers.get('discosweb-apiversion')).toBeNull();
+    expect(calls[1].headers.get('discosweb-api-version')).toBeNull();
   });
 
   it('passes a POST body and content-type to MAST', async () => {
