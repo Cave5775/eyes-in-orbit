@@ -1,5 +1,5 @@
 import { FERMI_NORAD, HUBBLE_NORAD, SPACE_OBSERVATORY_META, XMM_NORAD, observatoryAttrs, type Omm, type StreamLink } from '@eio/core';
-import { backoffKey, clearBackoff, isBackedOff, isBlockError, isConnectError, isNotCollected, putGate, readBackoff, recordFailure, type Backoff } from '../backoff';
+import { backoffKey, clearBackoff, isBackedOff, isBlockError, isConnectError, isRelayWait, putGate, readBackoff, recordFailure, type Backoff } from '../backoff';
 import type { NewEntity } from '../hub';
 import { LimitedError, limitKey } from '../net/limiter';
 import { resolveUpstream } from '../net/upstream';
@@ -282,7 +282,7 @@ export function createCelestrak(): Connector {
             retryAt = Math.min(retryAt, next.notBefore);
             const local = await localGroup(ctx, group);
             if (local) groups[group] = local;
-            degraded.push(`${group}: ${isNotCollected(res.error ?? '') ? next.message : res.error ?? 'download failed'}, using cache`);
+            degraded.push(`${group}: ${isRelayWait(res.error ?? '') ? next.message : res.error ?? 'download failed'}, using cache`);
             if (isBlockError(res.error ?? '') || isOpaqueFailure(res.error ?? '')) halt = `${group} failed`;
           } else await clearBackoff(ctx.store, source);
         } catch (err) {
@@ -294,7 +294,7 @@ export function createCelestrak(): Connector {
           }
           const next = await failGroup(ctx.store, source, err);
           retryAt = Math.min(retryAt, next.notBefore);
-          give(await localGroup(ctx, group), isNotCollected((err as Error).message ?? '') ? next.message! : (err as Error).message);
+          give(await localGroup(ctx, group), isRelayWait((err as Error).message ?? '') ? next.message! : (err as Error).message);
           if (isBlockError((err as Error).message ?? '') || isOpaqueFailure((err as Error).message ?? '')) halt = `${group} failed`;
         }
       }

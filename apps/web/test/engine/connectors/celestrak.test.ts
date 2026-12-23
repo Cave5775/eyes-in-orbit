@@ -489,7 +489,9 @@ describe('celestrak through the real relay, limiter and http client', () => {
       let t = Date.now();
       const now = () => t;
       const limiter = new Limiter(store, { now, sleep: async (ms: number) => void (t += ms) });
-      const reader = { read: (_s: string, key: string) => ({ nextAt: 0, ...(groups.includes(key.replace('celestrak ', '')) ? { answer: { contentType: 'application/json', body: OK, storedAt: Date.now() - 3600_000 } } : {}) }) };
+      const answer = { contentType: 'application/json', body: OK, storedAt: Date.now() - 3600_000 };
+      const has = (key: string) => groups.includes(key.replace('celestrak ', ''));
+      const reader = { read: (_s: string, key: string) => ({ nextAt: 0, leaseUntil: Infinity, ...(has(key) ? { storedAt: answer.storedAt, contentType: answer.contentType } : {}) }), load: (key: string) => (has(key) ? answer : undefined) };
       const relay = createRelay({ store: reader, fetch: async () => { throw new Error('no upstream call'); } });
       const asked: string[] = [];
       const http = new Http(store, {

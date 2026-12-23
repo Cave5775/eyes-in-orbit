@@ -53,7 +53,8 @@ export function openRelayHost(opts: HostOptions): RelayHost {
   let collector: Collector | undefined;
   try {
     store = openSqliteStore(path);
-    const next = nextRuns(store).map((r) => `${r.label} ${r.at <= (opts.collector?.now ?? Date.now)() ? 'now' : new Date(r.at).toISOString()}`).join(', ');
+    const t = (opts.collector?.now ?? Date.now)();
+    const next = nextRuns(store, undefined, t).map((r) => `${r.label} ${r.at <= t ? 'now' : new Date(r.at).toISOString()}`).join(', ');
     log(`store ${path}; ${wanted ? 'collecting (one process per store at a time)' : 'not collecting, reading only'}; next requests due: ${next}`);
     if (wanted) collector = createCollector({ store, fetch: opts.fetch, userAgent, log, ...opts.collector });
   } catch (e) {

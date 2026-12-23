@@ -6,7 +6,7 @@
 // newest collected table. The URLs the collector sends are built here from the server's own tables, never from a visitor's URL. A new shared source needs
 // both here and a plan in schedule.ts (docs/reference.md, "Standard: where data is fetched"); apps/web/test/relay-shapes.test.ts builds every URL from
 // the engine's connectors and asserts that each is accepted, that the server's own URLs equal them, and that the data lists equal the engine's tables.
-import { CELESTRAK_GROUPS, HORIZONS_TARGETS, MAST_TARGETS, MAST_WINDOW_YEARS, type HorizonsTargetRow } from './shapes-data';
+import { CELESTRAK_GROUPS, HORIZONS_TARGETS, HORIZONS_VALID_UNTIL, MAST_TARGETS, MAST_WINDOW_YEARS, type HorizonsTargetRow } from './shapes-data';
 
 export type Shape = (url: URL, nowMs: number) => string | null;
 
@@ -45,6 +45,11 @@ export function horizonsUpstream(r: HorizonsTargetRow, nowMs: number): string {
     format: f.format, COMMAND: `'${r[0]}'`, OBJ_DATA: f.OBJ_DATA, MAKE_EPHEM: f.MAKE_EPHEM, EPHEM_TYPE: f.EPHEM_TYPE, CENTER: `'${r[1]}'`, REF_PLANE: f.REF_PLANE,
     START_TIME: `'${start}'`, STOP_TIME: `'${stop}'`, STEP_SIZE: `'${r[2]} m'`, VEC_TABLE: f.VEC_TABLE, CSV_FORMAT: f.CSV_FORMAT, OUT_UNITS: f.OUT_UNITS,
   })}`;
+}
+/** Whether the target's record still covers the whole window of a request at `nowMs` (the engine's `activeBodyTargets`). */
+export function horizonsCovered(r: HorizonsTargetRow, nowMs: number): boolean {
+  const last = HORIZONS_VALID_UNTIL[r[0]];
+  return !last || Math.floor(nowMs / DAY_MS) * DAY_MS + DAY_MS + r[4] <= Date.parse(`${last}T00:00:00Z`) + DAY_MS;
 }
 const HZ_ROWS = new Map(HORIZONS_TARGETS.map((r) => [`${r[0]}|${r[1]}|${r[2]}`, r]));
 const unquote = (v: string | undefined): string | undefined => (v && /^'[^']*'$/.test(v) ? v.slice(1, -1) : undefined);

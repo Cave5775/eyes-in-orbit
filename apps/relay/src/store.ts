@@ -6,14 +6,19 @@
 export interface StoredAnswer {
   contentType: string;
   body: Uint8Array;
-  /** when the source answered */
+  /** when the answer arrived, on the wall clock of that moment (it is not moved when the clock is set: a Horizons table covers the days around this very time) */
   storedAt: number;
 }
 
 /** What the handler may see. It can only read: no request reaches the ledger or the schedule. */
 export interface RelayReader {
-  /** the answer (if there is one) and the earliest time the next request for it may be sent (0: not scheduled yet) */
-  read(source: string, key: string): { answer?: StoredAnswer; nextAt: number };
+  /**
+   * Cheap, it runs for every request of a visitor and never loads a body: when the stored answer arrived and its type (absent: there is none), the earliest time the
+   * next request for it may be sent (0: not scheduled yet), and until when the lease of a collector lasts (0: nobody collects)
+   */
+  read(source: string, key: string): { storedAt?: number; contentType?: string; nextAt: number; leaseUntil: number };
+  /** the whole answer, up to several MB: to be kept in memory as long as `storedAt` stays the same */
+  load(key: string): StoredAnswer | undefined;
 }
 
 /** The one process that may collect; renewed while it runs, free again once it expired. */
@@ -65,6 +70,8 @@ export interface LedgerTx {
   addAttempt(source: string, key: string, at: number): void;
   dropAttempts(before: number): void;
   putAnswer(key: string, a: StoredAnswer): void;
+  /** when each stored answer arrived, by key */
+  storedTimes(): Map<string, number>;
   /** moves every time of the ledger by `ms` (the clock was set): the waits that are left stay as long as they were */
   shift(ms: number): void;
 }

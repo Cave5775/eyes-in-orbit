@@ -8,11 +8,13 @@
 //    source is not asked meanwhile.
 //  - The clock may be set while the program runs, or be wrong when it starts. All waits are kept: see `followClock`.
 import { TooLarge, readCapped, retryAfterMs } from './bytes';
-import { DAY_MS, PLANS, type Job, type SourceId, type SourcePlan, type Verdict } from './schedule';
+import { DAY_MS, PLANS, isUseful, type Job, type SourceId, type SourcePlan, type Verdict } from './schedule';
 import type { LedgerTx, RelayStore, SourceRow } from './store';
 
 /** one request, headers and body; nobody waits for it, so it may be slow */
 export const REQUEST_TIMEOUT_MS = 60_000;
+/** what has arrived by the timeout is still read for this long; after a busy or sleeping spell of this program, for as long as that spell lasted */
+const GRACE_MS = 1000;
 /** the holder renews at half of it; another process takes over after it */
 export const LEASE_MS = 5 * 60_000;
 const RENEW_MS = LEASE_MS / 2;
@@ -24,6 +26,9 @@ const MAX_RETRY_AFTER_MS = 7 * DAY_MS;
 const REFUSALS_ARE_A_FAILURE = 3;
 /** an attempt whose outcome is unknown (the program ended in the middle) is repeated after the job's interval, but a weekly job after a day */
 const INTERRUPTED_MAX_MS = DAY_MS;
+/** a job without a useful answer (refused, or its table is for other days because the clock was wrong) does not wait longer than this since the last attempt */
+const EMPTY_MAX_MS = DAY_MS;
+const REFUSED = 'has no answer for this target';
 const ACCEPT = 'application/json, text/plain;q=0.9, */*;q=0.1';
 
 export interface CollectorOptions {
@@ -60,6 +65,8 @@ interface Outcome {
   verdict: Verdict;
   /** for the ledger and the log: what the source did ("answered 403") */
   what: string;
+  /** wall clock when the answer was complete */
+  arrivedAt: number;
   retryAfterMs?: number;
   answer?: { contentType: string; body: Uint8Array };
 }
@@ -130,11 +137,19 @@ export function createCollector(opts: CollectorOptions): Collector {
     const recent = tx.attempts(plan.id, t - DAY_MS);
     if (recent.length >= plan.capPerDay) return recent[recent.length - plan.capPerDay] + DAY_MS + 1;
     const rows = tx.jobs(plan.id);
+    const stored = tx.storedTimes();
+    const dueAt = (j: Job): number => {
+      const row = rows.get(j.key);
+      if (!row) return 0;
+      const at = stored.get(j.key);
+      return j.usefulMs !== undefined && (at === undefined || !isUseful(j, at, t)) ? Math.min(row.nextAt, row.attemptAt + EMPTY_MAX_MS) : row.nextAt;
+    };
     // the one that has been due for longest; at the first fill the order of the table
     let job = plan.jobs[0];
     let due = Infinity;
     for (const j of plan.jobs) {
-      const at = rows.get(j.key)?.nextAt ?? 0;
+      if (j.activeAt && !j.activeAt(t)) continue;
+      const at = dueAt(j);
       if (at < due) [job, due] = [j, at];
     }
     if (due > t) return due;
@@ -144,7 +159,7 @@ export function createCollector(opts: CollectorOptions): Collector {
     tx.addAttempt(plan.id, job.key, t);
     tx.putJob(plan.id, job.key, { attemptAt: t, successAt: row?.successAt ?? 0, nextAt: Math.min(job.nextAt(t), t + INTERRUPTED_MAX_MS), failures: row?.failures ?? 0, error: 'the outcome is not known' });
     // until the outcome is written (or for good, if this process ends now) nobody else asks while this request may still be going on
-    tx.putSource(plan.id, { ...s, busyUntil: t + REQUEST_TIMEOUT_MS + plan.spacingMs + CLOCK_SLACK_MS, claim: id });
+    tx.putSource(plan.id, { ...s, busyUntil: t + REQUEST_TIMEOUT_MS + GRACE_MS + plan.spacingMs + CLOCK_SLACK_MS, claim: id });
     return { plan, job, id };
   }
 
@@ -168,10 +183,15 @@ export function createCollector(opts: CollectorOptions): Collector {
     } else if (o.verdict === 'ok') {
       next.failures = 0;
       next.error = null;
-      tx.putAnswer(job.key, { ...o.answer!, storedAt: t });
+      tx.putAnswer(job.key, { ...o.answer!, storedAt: o.arrivedAt });
     }
     const ok = o.verdict === 'ok';
     tx.putJob(plan.id, job.key, { attemptAt: row?.attemptAt ?? t, successAt: ok ? t : (row?.successAt ?? 0), nextAt, failures: ok ? 0 : (row?.failures ?? 0) + 1, error: ok ? null : o.what });
+    if (failed && o.verdict === 'refused') {
+      // it was the service after all: the targets that got these answers are asked again after the hold. One that is refused again then waits as usual
+      const run = [...tx.jobs(plan.id)].filter(([, r]) => r.error === REFUSED).sort(([, a], [, b]) => b.attemptAt - a.attemptAt).slice(0, REFUSALS_ARE_A_FAILURE);
+      for (const [key, r] of run) if (r.failures <= 1) tx.putJob(plan.id, key, { ...r, nextAt: Math.min(r.nextAt, next.heldUntil) });
+    }
     tx.putSource(plan.id, next);
     return heldUntil;
   }
@@ -180,11 +200,22 @@ export function createCollector(opts: CollectorOptions): Collector {
     let timedOut = false;
     let cancel = (): void => {};
     const late = new Promise<never>((_, reject) => {
-      cancel = timer(() => {
-        timedOut = true;
-        ctl.abort();
-        reject(new Error('timeout'));
-      }, REQUEST_TIMEOUT_MS);
+      // timers run before what the network brought in the meantime. So after the timeout the program first gets to read that, and when the timer came late
+      // (this program was busy, or the computer slept) the download gets the lost time back: our own delay is not a failure of the source
+      const arm = (ms: number, final: boolean): void => {
+        const due = mono() + ms;
+        cancel = timer(() => {
+          const lateBy = mono() - due;
+          if (!final || lateBy > CLOCK_SLACK_MS) {
+            arm(Math.min(Math.max(GRACE_MS, lateBy), REQUEST_TIMEOUT_MS), true);
+            return;
+          }
+          timedOut = true;
+          ctl.abort();
+          reject(new Error('timeout'));
+        }, ms);
+      };
+      arm(REQUEST_TIMEOUT_MS, false);
     });
     try {
       return await Promise.race([late, (async (): Promise<Outcome> => {
@@ -194,12 +225,13 @@ export function createCollector(opts: CollectorOptions): Collector {
           if (res.status === 200) throw e;
           return new Uint8Array(0);
         });
+        const arrivedAt = now();
         const verdict = plan.judge(res.status, body);
-        const what = res.status !== 200 ? `answered ${res.status}` : verdict === 'unchanged' ? 'has nothing newer' : verdict === 'refused' ? 'has no answer for this target' : 'sent an unusable answer';
-        return { verdict, what, retryAfterMs: retryAfterMs(res.headers.get('retry-after'), now(), MAX_RETRY_AFTER_MS), answer: { contentType: res.headers.get('content-type') ?? 'application/json', body } };
+        const what = res.status !== 200 ? `answered ${res.status}` : verdict === 'unchanged' ? 'has nothing newer' : verdict === 'refused' ? REFUSED : 'sent an unusable answer';
+        return { verdict, what, arrivedAt, retryAfterMs: retryAfterMs(res.headers.get('retry-after'), now(), MAX_RETRY_AFTER_MS), answer: { contentType: res.headers.get('content-type') ?? 'application/json', body } };
       })()]);
     } catch (e) {
-      return { verdict: 'failed', what: timedOut ? 'did not answer in time' : e instanceof TooLarge ? 'sent an answer that is too large' : 'could not be reached' };
+      return { verdict: 'failed', arrivedAt: now(), what: timedOut ? 'did not answer in time' : e instanceof TooLarge ? 'sent an answer that is too large' : 'could not be reached' };
     } finally {
       cancel();
     }
@@ -215,6 +247,16 @@ export function createCollector(opts: CollectorOptions): Collector {
     pump();
   }
 
+  /** Writes every outcome that is not in the ledger yet, with or without the lease; returns the lines for the log. */
+  function settleAll(tx: LedgerTx, t: number): string[] {
+    const holds: string[] = [];
+    for (const { claim: c, outcome } of unsettled.values()) {
+      const until = settle(tx, c, outcome, t);
+      if (until !== undefined) holds.push(`${c.plan.label} ${outcome.what}; stopped until ${new Date(until).toISOString()}`);
+    }
+    return holds;
+  }
+
   /** Writes outcomes, then claims what is due, all in one transaction; sends the requests after it. */
   function pump(): void {
     if (!running) return;
@@ -225,13 +267,9 @@ export function createCollector(opts: CollectorOptions): Collector {
     let claimed: Claim[] = [];
     try {
       const done = store.transact((tx) => {
-        const holds: string[] = [];
         const mine = holdLease(tx, t);
         if (mine) followClock(tx, t, m);
-        for (const { claim: c, outcome } of unsettled.values()) {
-          const until = settle(tx, c, outcome, t);
-          if (until !== undefined) holds.push(`${c.plan.label} ${outcome.what}; stopped until ${new Date(until).toISOString()}`);
-        }
+        const holds = settleAll(tx, t);
         const out: Claim[] = [];
         if (mine) {
           tx.setLease({ owner, expiresAt: t + LEASE_MS });
@@ -275,19 +313,30 @@ export function createCollector(opts: CollectorOptions): Collector {
       cancelTimer?.();
       for (const ctl of flights.values()) ctl.abort();
       try {
-        store.transact((tx) => tx.dropLease(owner));
+        const holds = store.transact((tx) => {
+          const t = now();
+          if (unsettled.size && holdLease(tx, t)) {
+            followClock(tx, t, mono());
+            tx.setSeenAt(t);
+          }
+          const lines = settleAll(tx, t);
+          tx.dropLease(owner);
+          return lines;
+        });
+        unsettled.clear();
+        holds.forEach(log);
       } catch {
-        /* it expires by itself */
+        /* the lease expires by itself; the claims stand as they are */
       }
     },
   };
 }
 
 /** When each source is asked next, for the startup log: ms since the epoch, 0 = at once. */
-export function nextRuns(store: RelayStore, plans: readonly SourcePlan[] = Object.values(PLANS)): { label: string; at: number }[] {
+export function nextRuns(store: RelayStore, plans: readonly SourcePlan[] = Object.values(PLANS), nowMs = Date.now()): { label: string; at: number }[] {
   return store.transact((tx) => plans.map((p) => {
     const rows = tx.jobs(p.id);
     const s = tx.source(p.id) ?? FRESH_SOURCE;
-    return { label: p.label, at: Math.max(s.heldUntil, s.busyUntil, Math.min(...p.jobs.map((j) => rows.get(j.key)?.nextAt ?? 0))) };
+    return { label: p.label, at: Math.max(s.heldUntil, s.busyUntil, Math.min(...p.jobs.filter((j) => j.activeAt?.(nowMs) ?? true).map((j) => rows.get(j.key)?.nextAt ?? 0))) };
   }));
 }

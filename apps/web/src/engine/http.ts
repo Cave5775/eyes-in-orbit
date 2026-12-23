@@ -15,7 +15,7 @@ const MAX_RECHECK_MS = 2 * 3_600_000;
 
 /**
  * When the data of a response really is from and how long to keep it. An answer from the relay's store carries `Age` (seconds since the
- * source answered) and `Cache-Control: max-age` (how long that copy stays current): `fetchedAt` is then the time of the data, not of the
+ * source answered) and `Cache-Control: max-age` (counted from the same moment, so max-age minus Age is how long that copy stays current): `fetchedAt` is then the time of the data, not of the
  * download, so health and "fetched at" displays are honest. The row's TTL is lengthened so it does not expire before the relay's copy can
  * have changed (a 14 min TTL on a 50 min old answer would otherwise be stale on arrival and asked for again at every poll). `ttlFromArrival` counts the TTL from the
  * download instead: for data that is as good after a week as on the first day.
@@ -25,7 +25,7 @@ export function dataTime(headers: Headers, arrivedAt: number, ttlMs: number, ttl
   if (!headers.has('age') || !Number.isFinite(age) || age <= 0) return { fetchedAt: arrivedAt, ttlMs };
   const ageMs = Math.min(age * 1000, MAX_AGE_MS);
   const maxAge = Number(/(?:^|[ ,])max-age=(\d+)/i.exec(headers.get('cache-control') ?? '')?.[1]);
-  const recheck = Math.min(MAX_RECHECK_MS, Math.max(MIN_RECHECK_MS, Number.isFinite(maxAge) ? maxAge * 1000 : 0));
+  const recheck = Math.min(MAX_RECHECK_MS, Math.max(MIN_RECHECK_MS, Number.isFinite(maxAge) ? (maxAge - age) * 1000 : 0));
   return { fetchedAt: arrivedAt - ageMs, ttlMs: Math.max(ttlFromArrival ? ageMs + ttlMs : ttlMs, ageMs + recheck) };
 }
 

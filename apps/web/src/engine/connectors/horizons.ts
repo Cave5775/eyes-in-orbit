@@ -1,5 +1,5 @@
 import { streamToFrameAxes, type Sample } from '@eio/core';
-import { NOT_COLLECTED_NOTE, isBackedOff, isNotCollected, readBackoff, recordFailure } from '../backoff';
+import { NOT_COLLECTED_NOTE, isBackedOff, isRelayWait, readBackoff, recordFailure } from '../backoff';
 import { LimitedError } from '../net/limiter';
 import type { Connector } from '../scheduler';
 import { DEFAULT_HORIZONS, activeTargets, horizonsSpecOf, probeEntity, probeId, type HorizonsSpec } from './dsn-targets';
@@ -127,10 +127,10 @@ export const horizons: Connector = {
         const res = await ctx.cachedFetch(horizonsCacheKey(target.horizons, spec), horizonsUrl(target.horizons, Date.now(), spec), TTL_MS, parseHorizonsVectors, undefined, { source: 'horizons', mode: 'poll', ttlFromArrival: spec.futureDays >= LONG_WINDOW_DAYS });
         show(res.value);
         if (res.fromCache) cached++;
-        if (res.stale && isNotCollected(res.error ?? '')) await wait(res.error!);
+        if (res.stale && isRelayWait(res.error ?? '')) await wait(res.error!);
         else if (!res.fromCache) waiting = 0;
       } catch (err) {
-        if (isNotCollected((err as Error).message)) {
+        if (isRelayWait((err as Error).message)) {
           await wait((err as Error).message);
           failed.push(`${code}: ${NOT_COLLECTED_NOTE}`);
           continue;

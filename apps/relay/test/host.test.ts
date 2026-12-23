@@ -40,7 +40,7 @@ describe('relay host', () => {
     b.host.start();
     await b.w.advance(20 * MIN);
     expect(b.w.of('celestrak')).toHaveLength(4);
-    expect(b.host.store!.read('celestrak', celestrakKey('active')).answer!.storedAt).toBe(T0 + MIN + 2000);
+    expect(b.host.store!.read('celestrak', celestrakKey('active')).storedAt).toBe(T0 + MIN + 2000);
     expect(b.lines.join('\n')).toMatch(/RELAY_CONTACT is not set/);
     expect(b.lines.join('\n')).toMatch(/CelesTrak 2026-12-23T13:/);
   });

@@ -2,9 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { REQUEST_TIMEOUT_MS } from '../src/collector';
+import { REQUEST_TIMEOUT_MS, nextRuns } from '../src/collector';
 import { PLANS, type SourceId } from '../src/schedule';
 import { celestrakKey } from '../src/shapes';
+import { HORIZONS_TARGETS } from '../src/shapes-data';
 import type { RelayStore } from '../src/store';
 import { openSqliteStore } from '../src/store-sqlite';
 import { DAY, HOUR, MIN, SOURCES, T0, World, busiestDay, good, jobGaps, perDay, shortestGap, sourceOf, type Answer } from './sim';
@@ -78,8 +79,8 @@ describe('collector: a healthy week', () => {
     await w.advance(5000);
     expect(w.of('celestrak')[0].init).toMatchObject({ method: 'GET', redirect: 'manual', headers: { 'user-agent': 'test' } });
     const r = store.read('celestrak', celestrakKey('active'));
-    expect(new TextDecoder().decode(r.answer!.body)).toContain('ZARYA');
-    expect(r.answer!.storedAt).toBe(T0 + 2000);
+    expect(new TextDecoder().decode(store.load(celestrakKey('active'))!.body)).toContain('ZARYA');
+    expect(r.storedAt).toBe(T0 + 2000);
     expect(r.nextAt).toBeGreaterThanOrEqual(T0 + 2000 + 3 * HOUR);
   });
 });
@@ -158,13 +159,56 @@ describe('collector: a source in trouble is left alone', () => {
   });
 
   it('three such answers in a row are the service, not the targets', async () => {
-    const w = new World(only('horizons', () => new Response('{"error":"overloaded"}')));
+    const w = new World(only('horizons', () => new Response('{"result":"No ephemeris for target"}')));
     w.collector(memory(), 'a').start();
     await w.advance(50 * MIN);
     expect(w.of('horizons')).toHaveLength(3);
     await w.advance(7 * DAY);
     expectWithinLimits(w);
   });
+
+  it('the targets refused in such a spell are asked again after the hold, and then all others', async () => {
+    let bad = true;
+    const w = new World(only('horizons', (u) => (bad ? new Response('{"result":"No ephemeris for target"}') : good(u))));
+    w.collector(memory(), 'a', ['horizons']).start();
+    await w.advance(10 * MIN);
+    const refused = w.of('horizons').map((s) => s.key);
+    expect(refused).toHaveLength(3);
+    bad = false;
+    await w.advance(2 * HOUR);
+    expect(w.of('horizons')).toHaveLength(3 + 80);
+    const later = w.of('horizons').slice(3).map((s) => s.key);
+    for (const k of refused) expect(later).toContain(k);
+    expectWithinLimits(w);
+  });
+
+  it.each(['{"error":"overloaded"}', '{"message":"try later","code":400}'])('Horizons with only %s (200) is the service: one request, a hold, and every table right after it', async (text) => {
+    let bad = true;
+    const w = new World(only('horizons', (u) => (bad ? new Response(text) : good(u))));
+    w.collector(memory(), 'a', ['horizons']).start();
+    await w.advance(30 * MIN);
+    expect(w.of('horizons')).toHaveLength(1);
+    expect(w.log).toEqual([expect.stringMatching(/^JPL Horizons sent an unusable answer; stopped until/)]);
+    bad = false;
+    await w.advance(2 * HOUR);
+    expect(new Set(w.of('horizons').map((s) => s.key)).size).toBe(80);
+  });
+
+  it('a weekly table that is refused is asked again after a day while none is stored, and in its week when one is', async () => {
+    let bad = true;
+    const w = new World((u) => (bad && u.includes('%27599%27') ? new Response('{"result":"No ephemeris for target"}') : good(u)));
+    w.collector(memory(), 'a', ['horizons']).start();
+    const jupiter = () => w.of('horizons').filter((s) => s.url.includes('%27599%27')).map((s) => s.start);
+    await w.advance(2.5 * DAY);
+    expect(jupiter()).toHaveLength(3);
+    bad = false;
+    await w.advance(DAY); // now there is one
+    const n = jupiter().length;
+    bad = true;
+    await w.advance(9 * DAY);
+    expect(jupiter().length - n).toBeLessThanOrEqual(2);
+    expectWithinLimits(w);
+  }, 20_000);
 
   it('a table that always fails does not keep the other targets from being asked', async () => {
     const w = new World((u) => (u.includes('%27-121%27') ? new Response('', { status: 500 }) : good(u)));
@@ -301,7 +345,165 @@ describe('collector: a store that does not work means no request', () => {
   });
 });
 
+describe('collector: outcomes are not lost', () => {
+  const forbidden = only('celestrak', () => new Response('no', { status: 403 }));
+
+  it('an outcome that is waiting to be written is written by stop()', async () => {
+    const w = new World(forbidden);
+    const store = memory();
+    let broken = false;
+    const c = w.collector({ ...store, transact: (fn) => { if (broken) throw new Error('locked'); return store.transact(fn); } }, 'a', ['celestrak']);
+    c.start();
+    await w.advance(1000);
+    broken = true;
+    await w.advance(MIN); // the 403 has arrived and cannot be written
+    broken = false;
+    c.stop();
+    expect(store.transact((tx) => tx.source('celestrak'))).toMatchObject({ failures: 1 });
+    expect(store.transact((tx) => tx.lease())).toBeUndefined();
+    expect(w.log.at(-1)).toMatch(/^CelesTrak answered 403; stopped until/);
+    w.collector(store, 'b', ['celestrak']).start();
+    await w.advance(5 * HOUR);
+    expect(w.of('celestrak')).toHaveLength(1);
+  });
+
+  it('an outcome that arrives after another process took the lease still holds the source', async () => {
+    const w = new World(forbidden, 30_000);
+    const store = memory();
+    w.collector(store, 'a', ['celestrak']).start();
+    await w.advance(1000);
+    store.transact((tx) => tx.setLease({ owner: 'b', expiresAt: w.now() + 5 * MIN }));
+    await w.advance(MIN);
+    expect(store.transact((tx) => tx.source('celestrak'))!.heldUntil).toBeGreaterThan(w.now() + 5.9 * HOUR);
+    await w.advance(5 * HOUR);
+    expect(w.of('celestrak')).toHaveLength(1);
+  });
+
+  it('an answer keeps the time it arrived, however late it is written', async () => {
+    const w = new World();
+    const store = memory();
+    let broken = false;
+    w.collector({ ...store, transact: (fn) => { if (broken) throw new Error('locked'); return store.transact(fn); } }, 'a', ['celestrak']).start();
+    await w.advance(1000);
+    broken = true;
+    await w.advance(20 * MIN);
+    broken = false;
+    await w.advance(5 * MIN);
+    expect(store.read('celestrak', celestrakKey('active')).storedAt).toBe(T0 + 2000);
+  });
+
+  it('a busy or sleeping program does not turn an answer into a timeout', async () => {
+    // the answer comes in the same turn as the late timer, after it
+    const w = new World(good, REQUEST_TIMEOUT_MS + 500);
+    const store = memory();
+    w.collector(store, 'a', ['celestrak']).start();
+    await w.advance(1000);
+    w.stall(90_000);
+    await w.advance(5000);
+    expect(store.read('celestrak', celestrakKey('active')).storedAt).toBeDefined();
+    expect(w.log).toEqual([]);
+  });
+
+  it('an answer that is there when the timer fires is read first; a second stall is given back too', async () => {
+    const short = new World(good, REQUEST_TIMEOUT_MS + 400);
+    short.collector(memory(), 'a', ['celestrak']).start();
+    await short.advance(REQUEST_TIMEOUT_MS - 400);
+    short.stall(900);
+    await short.advance(500);
+    const twice = new World(good, 130_500);
+    twice.collector(memory(), 'a', ['celestrak']).start();
+    await twice.advance(REQUEST_TIMEOUT_MS + 100);
+    twice.stall(70_000);
+    await twice.advance(5000);
+    for (const w of [short, twice]) {
+      expect(w.of('celestrak')[0].end).toBeLessThan(Infinity);
+      expect(w.log).toEqual([]);
+    }
+  });
+
+  it('a download that a stall interrupted gets the lost time back; one that never answers is still a timeout', async () => {
+    const w = new World(good, 100_000);
+    const store = memory();
+    w.collector(store, 'a', ['celestrak']).start();
+    await w.advance(1000);
+    w.stall(95_000);
+    await w.advance(10_000);
+    expect(store.read('celestrak', celestrakKey('active')).storedAt).toBeDefined();
+    const hung = new World(() => 'hang');
+    hung.collector(memory(), 'a', ['celestrak']).start();
+    await hung.advance(1000);
+    hung.stall(95_000);
+    await hung.advance(2 * MIN);
+    expect(hung.log).toEqual([expect.stringMatching(/did not answer in time/)]);
+  });
+});
+
+describe('collector: only an answer the engine can read replaces a good one', () => {
+  const sat = (over = {}) => ({ OBJECT_NAME: 'X', NORAD_CAT_ID: 1, MEAN_MOTION: '15.1', BSTAR: 0, ...over });
+  const hz = (...rows: string[]) => JSON.stringify({ result: `x\n$$SOE\n${rows.join('\n')}\n$$EOE\ny` });
+  const row = '2461398.5, A.D. 2026, 1.0E+05, 2, 3, 4, 5, 6,';
+  const cases: [SourceId, string, string][] = [
+    ['celestrak', JSON.stringify([sat(), sat({ MEAN_MOTION: 1 })]), 'ok'], ['celestrak', JSON.stringify([sat({ NORAD_CAT_ID: 'x' }), sat()]), 'failed'], ['celestrak', JSON.stringify([sat({ BSTAR: null })]), 'failed'],
+    ['celestrak', '[{"MEAN_MOTION":15}]', 'failed'], ['celestrak', '[null]', 'failed'], ['celestrak', JSON.stringify([...Array(30).fill(sat()), sat({ BSTAR: undefined })]), 'ok'],
+    ['horizons', hz(row, row), 'ok'], ['horizons', hz(row), 'refused'], ['horizons', hz(row, '2461398.5, A.D., 1, 2, n.a., 4, 5, 6,'), 'refused'], ['horizons', hz(row, '2461398.5, A.D., 1, 2,'), 'refused'],
+    ['horizons', '{"result":"$$EOE $$SOE"}', 'refused'], ['horizons', '{"error":"x"}', 'failed'], ['horizons', '<html>', 'failed'],
+    ['mmgis', '{"type":"FeatureCollection","features":[]}', 'failed'], ['mmgis', '{"type":"FeatureCollection","features":[{"properties":{"sol":1,"lat":-9999,"lon":2}}]}', 'failed'],
+    ['mmgis', '{"type":"FeatureCollection","features":[{"properties":{"sol":1},"geometry":{"coordinates":[77,18]}}]}', 'ok'],
+    ['mast', '{"status":"COMPLETE","data":[]}', 'ok'], ['mast', '{"status":"COMPLETE","data":[null]}', 'failed'], ['mast', '{"status":"ERROR","data":[]}', 'failed'],
+  ];
+  it.each(cases)('%s %s: %s', (id, body, verdict) => {
+    expect(PLANS[id].judge(200, new TextEncoder().encode(body))).toBe(verdict);
+  });
+
+  it('a damaged answer leaves the stored one alone', async () => {
+    let bad = false;
+    const w = new World((u) => (bad ? new Response('[{"OBJECT_NAME":"X"}]') : good(u)));
+    const store = memory();
+    w.collector(store, 'a', ['celestrak']).start();
+    await w.advance(HOUR);
+    bad = true;
+    await w.advance(DAY);
+    expect(store.read('celestrak', celestrakKey('active')).storedAt).toBe(T0 + 2000);
+  });
+});
+
+describe('collector: a target whose record has ended', () => {
+  it('is not asked once its window would pass the end, and does not count as due', async () => {
+    const at = (day: string) => Date.parse(`${day}T10:00:00Z`);
+    const run = async (day: string) => {
+      const w = new World();
+      w.wallOffset = at(day);
+      const store = memory();
+      w.collector(store, 'a', ['horizons']).start();
+      await w.advance(20 * MIN);
+      return { asked: w.sent.some((s) => s.url.includes('%27120065803%27')), n: w.sent.length, next: nextRuns(store, [PLANS.horizons], w.now())[0].at - w.now() };
+    };
+    const target = HORIZONS_TARGETS.find((r) => r[0] === '120065803')!;
+    const last = new Date(Date.parse('2027-06-30T00:00:00Z') - Math.ceil(target[4] / DAY) * DAY).toISOString().slice(0, 10);
+    expect(await run(last)).toMatchObject({ asked: true, n: 80 });
+    const after = await run('2027-07-01');
+    expect(after).toMatchObject({ asked: false, n: 79 });
+    expect(after.next).toBeGreaterThan(20 * HOUR);
+  });
+});
+
 describe('collector: a clock that is set causes no request', () => {
+  it('tables collected while the clock was a year ahead are collected again within a day, each target at most once a day, inside cap and spacing', async () => {
+    const w = new World();
+    w.wallOffset += 365 * DAY;
+    const store = memory();
+    w.collector(store, 'a', ['horizons']).start();
+    await w.advance(HOUR);
+    w.wallOffset -= 365 * DAY;
+    await w.advance(DAY + HOUR);
+    expect(w.sent).toHaveLength(160);
+    expect(Math.min(...jobGaps(w.sent).values())).toBeGreaterThanOrEqual(DAY - 2000);
+    expectWithinLimits(w);
+    for (const t of store.transact((tx) => tx.storedTimes()).values()) expect(t).toBeLessThanOrEqual(w.now());
+    await w.advance(DAY);
+    expect(w.sent.length).toBeLessThanOrEqual(160 + 48); // back to the usual schedule
+  });
+
   for (const [name, jump] of [['a day ahead', DAY], ['a year ahead', 365 * DAY], ['two hours ahead', 2 * HOUR], ['a day back', -DAY], ['a year back', -365 * DAY]] as const) {
     it(`${name}, while it runs`, async () => {
       const plain = new World();

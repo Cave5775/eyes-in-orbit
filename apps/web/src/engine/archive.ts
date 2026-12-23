@@ -1,5 +1,5 @@
 import { WINDOW_YEARS, archiveAnswer, msToMjd, parseMast, planArchiveAsk, type ArchiveImagesResult, type EntityRecord, type MastParsed } from '@eio/core';
-import { NOT_COLLECTED_NOTE, clearBackoff, isBackedOff, isNotCollected, notCollectedMs, readBackoff, recordFailure } from './backoff';
+import { NOT_COLLECTED_NOTE, clearBackoff, isBackedOff, isRelayWait, relayWaitMs, readBackoff, recordFailure } from './backoff';
 import { LimitedError, type Http } from './http';
 import type { KvStore } from './store';
 
@@ -76,7 +76,7 @@ export class ArchiveImagesService {
       return { ...base, status: 'error', reason, limitedUntil: gate.notBefore };
     }
     // OFFLINE=1 is a choice, not a failure of the source: it never closes the gate. Nor does a list the server has not collected yet: the others may be there
-    const fail = async (e: Error): Promise<void> => { if (!http.offline && !isNotCollected(e.message)) await recordFailure(store, source, e, t); };
+    const fail = async (e: Error): Promise<void> => { if (!http.offline && !isRelayWait(e.message)) await recordFailure(store, source, e, t); };
     try {
       const since = t - WINDOW_YEARS * 365.25 * 86_400_000;
       const r = await http.cachedFetch<MastParsed>(key, mastUrl(collection, target, since), TTL_MS, parseMast, undefined, { source: 'mast', mode: 'demand' });
@@ -87,7 +87,7 @@ export class ArchiveImagesService {
     } catch (err) {
       if (err instanceof LimitedError) return { ...base, status: 'error', reason: `Request limit: ${err.message}`, limitedUntil: err.retryAt };
       const e = err instanceof Error ? err : new Error(String(err));
-      if (isNotCollected(e.message)) return { ...base, status: 'error', reason: NOT_COLLECTED_NOTE, limitedUntil: t + notCollectedMs(e.message, t) };
+      if (isRelayWait(e.message)) return { ...base, status: 'error', reason: NOT_COLLECTED_NOTE, limitedUntil: t + relayWaitMs(e.message, t) };
       await fail(e);
       return { ...base, status: 'error', reason: e.message.slice(0, 300) };
     }

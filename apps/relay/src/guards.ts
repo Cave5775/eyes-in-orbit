@@ -5,7 +5,7 @@
 const MINUTE_MS = 60_000;
 export const HOUR_MS = 60 * MINUTE_MS;
 
-/** A limit was reached: nothing is sent, the caller answers 429 with this Retry-After. */
+/** A limit was reached: nothing is sent, the caller answers 409 with this Retry-After. */
 export interface Refused {
   retryAfterMs: number;
 }

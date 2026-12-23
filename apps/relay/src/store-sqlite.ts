@@ -60,6 +60,8 @@ export function openSqliteStore(path: string, opts: SqliteStoreOptions = {}): Re
     dropAttempts: db.prepare('DELETE FROM attempts WHERE at < ?'),
     putAnswer: db.prepare('INSERT OR REPLACE INTO answers (key, content_type, stored_at, body) VALUES (?, ?, ?, ?)'),
     answer: db.prepare('SELECT content_type, stored_at, body FROM answers WHERE key = ?'),
+    stored: db.prepare('SELECT content_type, stored_at FROM answers WHERE key = ?'),
+    storedTimes: db.prepare('SELECT key, stored_at FROM answers'),
     next: db.prepare('SELECT max(coalesce((SELECT next_at FROM jobs WHERE key = ?), 0), coalesce((SELECT held_until FROM sources WHERE id = ?), 0)) AS t'),
     // 0 means "never" and stays 0
     shift: [
@@ -93,14 +95,18 @@ export function openSqliteStore(path: string, opts: SqliteStoreOptions = {}): Re
     addAttempt: (source, key, at) => void q.addAttempt.run(source, key, at),
     dropAttempts: (before) => void q.dropAttempts.run(before),
     putAnswer: (key, a) => void q.putAnswer.run(key, a.contentType, a.storedAt, a.body),
+    storedTimes: () => new Map(q.storedTimes.all().map((r) => [String(r.key), Number(r.stored_at)])),
     shift: (ms) => q.shift.forEach((s) => s.run(ms)),
   };
 
   return {
     read(source, key) {
+      const r = q.stored.get(key);
+      return { nextAt: Number(q.next.get(key, source)!.t), leaseUntil: Number(q.lease.get()?.expires_at ?? 0), ...(r ? { storedAt: Number(r.stored_at), contentType: String(r.content_type) } : {}) };
+    },
+    load(key) {
       const r = q.answer.get(key);
-      const nextAt = Number(q.next.get(key, source)!.t);
-      return { nextAt, ...(r ? { answer: { contentType: String(r.content_type), storedAt: Number(r.stored_at), body: r.body as Uint8Array } } : {}) };
+      return r && { contentType: String(r.content_type), storedAt: Number(r.stored_at), body: r.body as Uint8Array };
     },
     transact(fn) {
       db.exec('BEGIN IMMEDIATE');

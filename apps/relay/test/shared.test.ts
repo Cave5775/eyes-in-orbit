@@ -123,7 +123,7 @@ describe('answers of the shared sources', () => {
     return { store, c, relay: createRelay({ fetch: noFetch, store, now: () => c.t, allowedOrigins: ['http://a.test'] }) };
   };
 
-  it('an answer carries its age, and max-age until the next refresh, between 60 s and 1 h; HEAD is the same without a body', async () => {
+  it('an answer carries its age, and what max-age leaves of it is the time until the next refresh, between 60 s and 1 h; HEAD is the same without a body', async () => {
     const { store, c, relay } = setup();
     put(store, 'celestrak', celestrakKey('active'), '[{"a":1}]', T0, T0 + 3 * HOUR);
     const at = async (t: number) => {
@@ -131,9 +131,9 @@ describe('answers of the shared sources', () => {
       const r = await relay(ask(celestrakUpstream('active')));
       return [r.status, r.headers.get('age'), r.headers.get('cache-control')];
     };
-    expect(await at(T0 + 10 * MIN)).toEqual([200, '600', 'public, max-age=3600']);
-    expect(await at(T0 + 2.5 * HOUR)).toEqual([200, '9000', 'public, max-age=1800']);
-    expect(await at(T0 + 90 * DAY)).toEqual([200, String(90 * 86_400), 'public, max-age=60']); // GP data is served at any age
+    expect(await at(T0 + 10 * MIN)).toEqual([200, '600', 'public, max-age=4200']);
+    expect(await at(T0 + 2.5 * HOUR)).toEqual([200, '9000', 'public, max-age=10800']);
+    expect(await at(T0 + 90 * DAY)).toEqual([200, String(90 * 86_400), `public, max-age=${90 * 86_400 + 60}`]); // GP data is served at any age
     expect(await at(T0 - HOUR)).toEqual([200, '0', 'public, max-age=3600']); // the clock went back
     const head = await relay(ask(celestrakUpstream('active'), { method: 'HEAD' }));
     expect(head.status).toBe(200);
@@ -163,6 +163,10 @@ describe('answers of the shared sources', () => {
   it('no copy yet: 409 with a Retry-After from the schedule, readable from another origin, never kept', async () => {
     const { store, c, relay } = setup();
     const wait = async (u: string) => Number((await relay(ask(u))).headers.get('retry-after'));
+    // nobody collects: long enough that four CelesTrak groups stay under the browser's 15 requests an hour
+    expect(await wait(celestrakUpstream('active'))).toBe(1200);
+    put(store, 'celestrak', celestrakKey('x'), '', 1, 1);
+    store.transact((tx) => tx.setLease({ owner: 'a', expiresAt: T0 + 5 * MIN }));
     // the first fill is under way: about the time it takes
     expect(await wait(celestrakUpstream('active'))).toBe(60);
     expect(await wait(horizonsUpstream(row('-61'), T0))).toBe(400);
@@ -179,6 +183,37 @@ describe('answers of the shared sources', () => {
     expect(r.headers.get('access-control-expose-headers')).toContain('retry-after');
   });
 
+  it('a table that was collected while the clock was ahead is no answer; GP data is', async () => {
+    const { store, relay } = setup();
+    put(store, 'horizons', horizonsKey(row('599')), '{}', T0 + 30 * DAY, T0 + DAY);
+    put(store, 'celestrak', celestrakKey('active'), '[]', T0 + 30 * DAY, T0 + DAY);
+    expect((await relay(ask(horizonsUpstream(row('599'), T0)))).status).toBe(409);
+    const gp = await relay(ask(celestrakUpstream('active')));
+    expect([gp.status, gp.headers.get('age')]).toEqual([200, '0']);
+  });
+
+  it('the body is read from the store once per stored answer, never for HEAD, and a newer one of another process is noticed', async () => {
+    const { store } = setup();
+    const body = `[${'1,'.repeat(200_000)}1]`;
+    put(store, 'celestrak', celestrakKey('active'), body, T0, T0 + DAY);
+    let loads = 0;
+    const relay = createRelay({ fetch: noFetch, now: () => T0 + MIN, store: { read: store.read, load: (k) => (loads++, store.load(k)) } });
+    const url = celestrakUpstream('active');
+    for (let i = 0; i < 50; i++) expect((await relay(ask(url, { method: 'HEAD' }))).status).toBe(200);
+    expect(loads).toBe(0);
+    const all = await Promise.all(Array.from({ length: 50 }, () => relay(ask(url))));
+    expect(loads).toBe(1);
+    expect(await all[0].text()).toBe(body);
+    // a slow client gets views of the one copy in small pieces, not a copy of its own
+    const piece = async (r: Response) => (await r.body!.getReader().read()).value!;
+    const [a, b] = [await piece(all[1]), await piece(all[2])];
+    expect(a.byteLength).toBeLessThanOrEqual(64 * 1024);
+    expect(a.buffer).toBe(b.buffer);
+    put(store, 'celestrak', celestrakKey('active'), '[2]', T0 + 1000, T0 + DAY);
+    expect(await (await relay(ask(url))).text()).toBe('[2]');
+    expect(loads).toBe(2);
+  });
+
   it('CORS headers belong to the request, not to the stored answer; a scriptable type is made inert', async () => {
     const { store, relay } = setup();
     store.transact((tx) => tx.putAnswer(celestrakKey('active'), { contentType: 'text/html', body: new TextEncoder().encode('<script>'), storedAt: T0 }));
@@ -193,7 +228,8 @@ describe('answers of the shared sources', () => {
   it('a credential for a shared source is refused; a store that is missing or broken reads as "no copy yet"', async () => {
     const { relay } = setup();
     expect((await relay(ask(celestrakUpstream('active'), { headers: { authorization: 'Bearer x' } }))).status).toBe(400);
-    const broken = { read: () => { throw new Error('disk'); } };
+    const fails = () => { throw new Error('disk'); };
+    const broken = { read: fails, load: fails };
     for (const store of [null, broken]) {
       const r = await createRelay({ fetch: noFetch, store })(ask(celestrakUpstream('active')));
       expect(r.status).toBe(409);

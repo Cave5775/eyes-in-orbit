@@ -3,7 +3,7 @@
 //
 // What is a published term and what is our own choice is marked at each source; docs/reference.md ("Standard: where data is fetched") has the same table.
 import { CELESTRAK_GROUPS, HORIZONS_TARGETS, MAST_TARGETS } from './shapes-data';
-import { MAST_COLLECTIONS, MMGIS_FILES, celestrakKey, celestrakUpstream, horizonsKey, horizonsUpstream, mastKey, mastUpstream, mmgisKey, mmgisUpstream } from './shapes';
+import { MAST_COLLECTIONS, MMGIS_FILES, celestrakKey, celestrakUpstream, horizonsCovered, horizonsKey, horizonsUpstream, mastKey, mastUpstream, mmgisKey, mmgisUpstream } from './shapes';
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
@@ -14,7 +14,7 @@ export type SourceId = 'celestrak' | 'horizons' | 'mmgis' | 'mast';
  * What one answer means for the schedule:
  *  - `ok`: stored, asked again after the job's interval
  *  - `unchanged`: the source has nothing newer than what it already sent us; the job waits a full interval
- *  - `refused`: the source works but has no answer for this one target; the job waits a full interval
+ *  - `refused`: the source works but has no answer for this one target; the job waits a full interval, or a day when no useful answer is stored
  *  - `failed`: the whole source is left alone (`holdsMs`)
  */
 export type Verdict = 'ok' | 'unchanged' | 'refused' | 'failed';
@@ -27,7 +27,15 @@ export interface Job {
   nextAt(endMs: number): number;
   /** an answer older than this is of no use any more (a table whose window has passed); absent: useful at any age */
   usefulMs?: number;
+  /** false: not to be asked any more at this time (the source's record has ended); absent: always */
+  activeAt?(nowMs: number): boolean;
 }
+
+/** an answer from further ahead than this was collected while the clock was wrong */
+const AHEAD_MS = HOUR_MS;
+/** Whether an answer that arrived at `storedAt` is of use at `nowMs`. A table from the future covers other days, like one that is too old. */
+export const isUseful = (job: Job | undefined, storedAt: number, nowMs: number): boolean =>
+  job?.usefulMs === undefined || (nowMs - storedAt <= job.usefulMs && storedAt - nowMs <= AHEAD_MS);
 
 export interface SourcePlan {
   id: SourceId;
@@ -54,6 +62,7 @@ function jsonOf(b: Uint8Array): any {
     return undefined;
   }
 }
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const every = (ms: number) => (endMs: number): number => endMs + ms;
 
 /**
@@ -69,7 +78,10 @@ const CELESTRAK: SourcePlan = {
     if ((status === 403 || status === 200) && /has not updated since your last/i.test(text(body.subarray(0, 2048)))) return 'unchanged';
     // an unknown group and other refusals are plain text with a 200
     const rows = status === 200 ? jsonOf(body) : undefined;
-    return Array.isArray(rows) && rows.length > 0 ? 'ok' : 'failed';
+    if (!Array.isArray(rows) || !rows.length || !rows.every((r) => r && typeof r === 'object')) return 'failed';
+    // the engine drops a row without these numbers; an answer where that happens to more than a few is damaged and must not replace a good one
+    const usable = rows.filter((r) => [r.NORAD_CAT_ID, r.MEAN_MOTION, r.BSTAR].every((v) => v !== null && Number.isFinite(Number(v)))).length;
+    return usable >= rows.length * 0.9 ? 'ok' : 'failed';
   },
   jobs: CELESTRAK_GROUPS.map((g) => ({ key: celestrakKey(g), url: () => celestrakUpstream(g), nextAt: every(g === 'active' ? 3 * HOUR_MS : 12 * HOUR_MS) })),
 };
@@ -85,6 +97,17 @@ const weekly = (slot: number) => (endMs: number): number => {
 };
 const LONG_WINDOW_MS = 30 * DAY_MS;
 
+/** The table the engine's parser accepts (`parseHorizonsVectors`): at least two rows between the markers, every one with a time and six numbers. */
+function hasVectors(result: string): boolean {
+  const start = result.indexOf('$$SOE'), end = result.indexOf('$$EOE');
+  if (start < 0 || end < start) return false;
+  const rows = result.slice(start + 5, end).split('\n').map((l) => l.trim()).filter(Boolean);
+  return rows.length >= 2 && rows.every((l) => {
+    const c = l.split(',').map((x) => x.trim());
+    return [c[0], ...c.slice(2, 8)].filter((x) => x && Number.isFinite(Number(x))).length === 7;
+  });
+}
+
 /**
  * JPL Horizons. Published (JPL SSD API fair-use policy): one request at a time, keep and reuse answers, no redundant requests, back off instead of
  * retrying, a User-Agent that names the product, its version and a contact. No number is published, so the intervals, the spacing, the cap (the schedule makes
@@ -94,12 +117,13 @@ const HORIZONS: SourcePlan = {
   id: 'horizons', label: 'JPL Horizons', spacingMs: 5_000, capPerDay: 120, holdsMs: [1, 2, 4, 8, 16, 24].map((h) => h * HOUR_MS), maxBytes: 2 * MB,
   judge(status, body) {
     if (status !== 200 && status !== 400) return 'failed';
-    const d = jsonOf(body);
-    // the table the engine's parser reads; without it the text says why there is none for this target
-    if (status === 200 && typeof d?.result === 'string' && d.result.includes('$$SOE') && d.result.includes('$$EOE')) return 'ok';
-    return typeof d?.result === 'string' || d?.error || d?.message ? 'refused' : 'failed';
+    const result = jsonOf(body)?.result;
+    // a bare {"error": ...} or {"message": ...} is the service in trouble, not this target
+    if (typeof result !== 'string') return 'failed';
+    // without a table the text says why there is none for this target
+    return status === 200 && hasVectors(result) ? 'ok' : 'refused';
   },
-  jobs: HORIZONS_TARGETS.map((r, i) => ({ key: horizonsKey(r), url: (now: number) => horizonsUpstream(r, now), nextAt: r[4] >= LONG_WINDOW_MS ? weekly(i % WEEK_DAYS) : every(DAY_MS), usefulMs: r[4] })),
+  jobs: HORIZONS_TARGETS.map((r, i) => ({ key: horizonsKey(r), url: (now: number) => horizonsUpstream(r, now), nextAt: r[4] >= LONG_WINDOW_MS ? weekly(i % WEEK_DAYS) : every(DAY_MS), usefulMs: r[4], activeAt: (now: number) => horizonsCovered(r, now) })),
 };
 
 /** NASA MMGIS waypoint layers: two files of about 0.6 MB. No published limit; every number is our choice. */
@@ -107,7 +131,15 @@ const MMGIS: SourcePlan = {
   id: 'mmgis', label: 'NASA MMGIS', spacingMs: 5_000, capPerDay: 6, holdsMs: [6, 12, 24].map((h) => h * HOUR_MS), maxBytes: 4 * MB,
   judge(status, body) {
     const d = status === 200 ? jsonOf(body) : undefined;
-    return d?.type === 'FeatureCollection' && Array.isArray(d.features) ? 'ok' : 'failed';
+    if (d?.type !== 'FeatureCollection' || !Array.isArray(d.features)) return 'failed';
+    // the engine needs one waypoint with a sol and a position (-9999 is "no value")
+    const n = (v: unknown): number | undefined => (finite(v) && v !== -9999 ? v : undefined);
+    const usable = d.features.some((f: any) => {
+      const p = f?.properties, c = f?.geometry?.coordinates;
+      const lat = n(p?.lat) ?? n(c?.[1]), lon = n(p?.lon) ?? n(c?.[0]);
+      return n(p?.sol) !== undefined && lat !== undefined && lon !== undefined && Math.abs(lat) <= 90 && Math.abs(lon) <= 360;
+    });
+    return usable ? 'ok' : 'failed';
   },
   jobs: MMGIS_FILES.map((f) => ({ key: mmgisKey(f), url: () => mmgisUpstream(f), nextAt: every(12 * HOUR_MS) })),
 };
@@ -117,7 +149,7 @@ const MAST: SourcePlan = {
   id: 'mast', label: 'MAST', spacingMs: 10_000, capPerDay: 30, holdsMs: [1, 2, 4, 8, 16, 24].map((h) => h * HOUR_MS), maxBytes: 4 * MB,
   judge(status, body) {
     const d = status === 200 ? jsonOf(body) : undefined;
-    return d?.status === 'COMPLETE' && Array.isArray(d.data) ? 'ok' : 'failed';
+    return d?.status === 'COMPLETE' && Array.isArray(d.data) && d.data.every((r: unknown) => r && typeof r === 'object') ? 'ok' : 'failed';
   },
   jobs: MAST_COLLECTIONS.flatMap((c) => MAST_TARGETS.map((t) => ({ key: mastKey(c, t), url: (now: number) => mastUpstream(c, t, now), nextAt: every(DAY_MS) }))),
 };

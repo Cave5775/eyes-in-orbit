@@ -39,7 +39,7 @@ const isBadLogin = (status: number, text: string): boolean => {
  * Space-Track cannot be called from a browser: its login sets a cross-site session cookie and its answers carry no CORS headers.
  * The relay does login, one query and logout in a single call, `POST <relayBase>/spacetrack` with the JSON body
  * `{ identity, password, query }` (query = a path under `/basicspacedata/query/`), and answers with the query's status, body and
- * content type (400 bad request, 403 not allow-listed, 502 upstream failure). The browser holds no cookie.
+ * content type (400 bad request, 403 not allow-listed, 409 the relay's own limit, 502 upstream failure). The browser holds no cookie.
  *
  * The relay base comes from the upstream table (`resolveUpstream('spacetrack:query')`, kind `relay`); any other kind is an error,
  * because the credentials must never go anywhere but the relay. The call is one request of the `spacetrack:query` limit (one per 2 h);
@@ -79,7 +79,9 @@ export async function fetchSpaceTrackGp(
     await limiter.block(SPACETRACK_SOURCE, FAILED_LOGIN_WAIT_MS, 'failed login', 'failure');
     throw new Error('Space-Track login failed (check the username and password)');
   }
-  if (!r.response.ok) throw new Error(`HTTP ${r.response.status} for Space-Track query: ${text.slice(0, 120).replace(/\s+/g, ' ').split(password).join('***')}`);
+  // 409 is the relay's own limit (one query per account and hour, ...): its Retry-After goes into the message, where the gate reads it
+  const wait = r.response.status === 409 ? r.response.headers.get('retry-after') : null;
+  if (!r.response.ok) throw new Error(`HTTP ${r.response.status} for Space-Track query${wait ? ` [retry-after=${wait}]` : ''}: ${text.slice(0, 120).replace(/\s+/g, ' ').split(password).join('***')}`);
   return parseOmmJson(text);
 }
 

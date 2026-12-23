@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { bodyEntityRecords, classifyFeed, composeFallback, isTrustedDescribeUrl, type EntityRecord } from '@eio/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readBackoff } from '../../src/engine/backoff';
 import { Credentials } from '../../src/engine/credentials';
 import { DescribeService, ERROR_TTL_MS, HIT_TTL_MS, MISS_TTL_MS } from '../../src/engine/describe/service';
 import {
@@ -388,6 +389,27 @@ describe('DescribeService', () => {
     const d = await svc.describe(iss);
     expect(d.sources.discos).toBe('ok');
     expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('discosweb'))).toBe(true);
+  });
+
+  it('the relay\'s own DISCOS limit is waited out for its Retry-After without a block or a counted failure; a 429 of DISCOS itself still is a block', async () => {
+    await creds.set('discosToken', 'tok');
+    const limiter = new Limiter(store, { limits: LIMITS, now: () => now, sleep: async (ms) => void (now += ms) });
+    const { svc } = make({ limiter });
+    const asked = () => urls().filter((u) => u.includes('discosweb')).length;
+    routes['discosweb.esoc.esa.int'] = () => new Response('{"error":"relay limit reached"}', { status: 409, headers: { 'retry-after': '40' } });
+    const d = await svc.describe(iss);
+    expect(d.sources.discos).toBe('limited');
+    expect(d.limitedUntil! - now).toBeLessThanOrEqual(40_000);
+    expect(await readBackoff(store, 'describe:discos')).toMatchObject({ failures: 0 });
+    expect((await limiter.state('discos')).blockedUntil).toBeUndefined();
+    expect((await svc.describe(iss)).sources.discos).toBe('limited');
+    expect(asked()).toBe(1);
+    now += 41_000;
+    routes['discosweb.esoc.esa.int'] = () => new Response('slow down', { status: 429 });
+    expect((await svc.describe(iss)).sources.discos).toBe('error');
+    expect(asked()).toBe(2);
+    expect((await limiter.state('discos')).blockedUntil! - now).toBeGreaterThan(4 * 60_000);
+    expect((await readBackoff(store, 'describe:discos'))!.notBefore - now).toBeGreaterThan(2.9 * 3600_000);
   });
 
   it('a DISCOS error does not shorten the cache of a description that has its summary', async () => {

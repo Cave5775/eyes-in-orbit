@@ -3,6 +3,12 @@
 // not import); apps/web/test/relay-shapes.test.ts rebuilds the list from those tables and fails when they differ, so a new target needs this file regenerated.
 export type HorizonsTargetRow = readonly [command: string, center: string, stepMin: number, pastMs: number, futureMs: number];
 
+/**
+ * The last UTC date a target's Horizons record covers, by COMMAND (the engine's `validUntil`): once the window of a request would run past the end of that
+ * day the target is not asked any more.
+ */
+export const HORIZONS_VALID_UNTIL: Readonly<Record<string, string>> = { '120065803': '2027-06-30' };
+
 export const HORIZONS_TARGETS: readonly HorizonsTargetRow[] = [
   ["-121","500@399",30,259200000,604800000],
   ["-143","500@499",5,86400000,259200000],

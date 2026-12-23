@@ -10,15 +10,17 @@
 // credential.
 //
 // Contract (the browser engine codes to it):
-//   GET|HEAD <base>?url=<encodeURIComponent(upstream URL)>        allow-listed; 409 with Retry-After: a shared source's answer has not been collected yet
+//   GET|HEAD <base>?url=<encodeURIComponent(upstream URL)>        allow-listed; 409 with Retry-After: the relay itself has nothing to give yet (below)
 //   POST <base>/spacetrack  {identity, password, query}           login, one query, logout, in one request
+//   409 is always the relay's own word, with a Retry-After: a shared source's answer is not collected yet, or a limit of guards.ts is reached. A 429 is the
+//   source's. So the engine can wait for the one and back off from the other.
 //   OPTIONS                                                         CORS preflight
 
 import { TooLarge, readCapped, retryAfterMs } from './bytes';
 import { createAccounts, createRate, type Rate, type Refused } from './guards';
-import { PLANS, type Job, type SourceId } from './schedule';
+import { PLANS, isUseful, type Job, type SourceId } from './schedule';
 import { celestrakShape, horizonsShape, mastShape, mmgisShape, type Shape } from './shapes';
-import type { RelayReader } from './store';
+import type { RelayReader, StoredAnswer } from './store';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -92,6 +94,9 @@ const MAX_HOLD_MS = 24 * 3_600_000;
 /** how long a browser (or a cache in front) keeps a collected answer: until the next refresh, within these */
 const MIN_MAX_AGE_MS = 60_000;
 const MAX_MAX_AGE_MS = 3_600_000;
+/** Retry-After when nobody is collecting: the engine asks for the four CelesTrak groups each time, so this leaves it under its 15 requests an hour */
+const NOBODY_COLLECTS_MS = 20 * 60_000;
+const CHUNK_BYTES = 64 * 1024;
 
 const SPACETRACK_ORIGIN = 'https://www.space-track.org';
 // the only class the app asks for (connectors/spacetrack.ts); at most once an hour for one account, by Space-Track's own rule
@@ -177,6 +182,17 @@ function capStream(body: ReadableStream<Uint8Array>, max: number, done: () => vo
   );
 }
 
+/** A body in small pieces of the one shared copy (`new Response(bytes)` would copy all of it for every client), handed out as fast as the client reads. */
+function streamOf(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  let at = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(ctl) {
+      if (at < bytes.byteLength) ctl.enqueue(bytes.subarray(at, (at += CHUNK_BYTES)));
+      if (at >= bytes.byteLength) ctl.close();
+    },
+  });
+}
+
 /** a type a browser would render or script on the app's origin becomes plain text */
 function safeContentType(v: string): string {
   return SCRIPTABLE_TYPE.test(v.split(';')[0]) ? 'text/plain; charset=utf-8' : v;
@@ -193,6 +209,16 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
   const discosRate = createRate(DISCOS_LIMIT.perMinute, DISCOS_LIMIT.perHour, monotonic);
   const spacetrackRate = createRate(SPACETRACK_LIMIT.perMinute, SPACETRACK_LIMIT.perHour, monotonic);
   const accounts = createAccounts(monotonic);
+  /** one copy in memory of each answer that was asked for; replaced when the store has a newer one (another process may collect) */
+  const loaded = new Map<string, StoredAnswer>();
+
+  function answerOf(key: string, storedAt: number): StoredAnswer | undefined {
+    const have = loaded.get(key);
+    if (have?.storedAt === storedAt) return have;
+    const fresh = opts.store?.load(key);
+    if (fresh) loaded.set(key, fresh);
+    return fresh;
+  }
 
   function originAllowed(origin: string | null): boolean {
     const allowed = opts.allowedOrigins;
@@ -267,8 +293,9 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
     return new Response(NULL_BODY_STATUS.has(up.status) ? null : body, { status: up.status, headers });
   }
 
+  /** Our own limit, not the source's: 409 like every "not now" of the relay, so the engine waits for the Retry-After and does not take it for a block. */
   function tooMany(r: Refused, extra: Record<string, unknown> = {}): Response {
-    const res = json(429, 'the relay limit for this upstream is reached', extra);
+    const res = json(409, 'relay limit reached', extra);
     res.headers.set('retry-after', String(Math.max(1, Math.ceil(r.retryAfterMs / 1000))));
     return res;
   }
@@ -282,26 +309,41 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
   function shared(req: Request, source: SourceId, key: string): Response {
     const plan = PLANS[source];
     const t = now();
-    let found: ReturnType<RelayReader['read']> = { nextAt: 0 };
+    let found: ReturnType<RelayReader['read']> = { nextAt: 0, leaseUntil: 0 };
+    let storedAt: number | undefined;
+    let type = '';
+    let body: Uint8Array | undefined;
     try {
-      if (opts.store) found = opts.store.read(source, key);
+      if (opts.store) {
+        found = opts.store.read(source, key);
+        if (found.storedAt !== undefined && isUseful(JOBS.get(key), found.storedAt, t)) {
+          // HEAD never loads the body
+          const a = req.method === 'HEAD' ? undefined : answerOf(key, found.storedAt);
+          if (req.method === 'HEAD' || a) {
+            storedAt = a?.storedAt ?? found.storedAt;
+            type = a?.contentType ?? found.contentType!;
+            body = a?.body;
+          }
+        }
+      }
     } catch {
-      /* a store that cannot be read has no copy for now */
+      storedAt = undefined; // a store that cannot be read has no copy for now
     }
-    const { answer, nextAt } = found;
-    const age = answer ? Math.max(0, t - answer.storedAt) : 0;
-    if (answer && age <= (JOBS.get(key)?.usefulMs ?? Infinity)) {
-      const fresh = Math.min(Math.max(nextAt - t, MIN_MAX_AGE_MS), MAX_MAX_AGE_MS);
-      return new Response(req.method === 'HEAD' ? null : answer.body as ResponseBody, {
-        status: 200,
-        headers: { 'content-type': answer.contentType, age: String(Math.floor(age / 1000)), 'cache-control': `public, max-age=${Math.ceil(fresh / 1000)}` },
+    const { nextAt, leaseUntil } = found;
+    if (storedAt !== undefined) {
+      const age = Math.floor(Math.max(0, t - storedAt) / 1000);
+      // max-age counts from when the source answered, like Age: what is left of it is the time until the next refresh
+      const left = Math.ceil(Math.min(Math.max(nextAt - t, MIN_MAX_AGE_MS), MAX_MAX_AGE_MS) / 1000);
+      return new Response(req.method === 'HEAD' ? null : streamOf(body!), {
+        status: 200, headers: { 'content-type': type, age: String(age), 'cache-control': `public, max-age=${age + left}` },
       });
     }
     // 409 and not 503 or 404: none of these sources answers it, so the engine can tell "the server has no copy yet" from a refusal or an outage of the
     // source by the status alone (a proxy may replace the body of a 5xx). At the first fill the wait is about the time that fill takes
     const fill = Math.max(MIN_MAX_AGE_MS, plan.jobs.length * plan.spacingMs);
+    const wait = nextAt > t || leaseUntil > t ? Math.max(nextAt - t, fill) : NOBODY_COLLECTS_MS;
     const res = json(409, 'not collected yet');
-    res.headers.set('retry-after', String(Math.ceil(Math.min(Math.max(nextAt - t, fill), MAX_MAX_AGE_MS) / 1000)));
+    res.headers.set('retry-after', String(Math.ceil(Math.min(wait, MAX_MAX_AGE_MS) / 1000)));
     return res;
   }
 

@@ -35,7 +35,7 @@ describe('Space-Track: what leaves the server, whatever visitors send', () => {
     c.t = 10 * MIN;
     for (const id of ['me@example.test', ' ME@example.test ']) {
       const r = await relay(st(id));
-      expect(r.status).toBe(429);
+      expect(r.status).toBe(409);
       expect(r.headers.get('retry-after')).toBe('3000');
       expect(await r.text()).not.toMatch(/example|secret/i);
     }
@@ -49,7 +49,7 @@ describe('Space-Track: what leaves the server, whatever visitors send', () => {
     const { calls, relay } = setup(upstream());
     const all = await Promise.all(Array.from({ length: 20 }, () => relay(st('a'))));
     expect(all.filter((r) => r.status === 200)).toHaveLength(1);
-    expect(all.filter((r) => r.status === 429)).toHaveLength(19);
+    expect(all.filter((r) => r.status === 409)).toHaveLength(19);
     expect(calls).toHaveLength(3);
   });
 
@@ -62,7 +62,7 @@ describe('Space-Track: what leaves the server, whatever visitors send', () => {
     expect((await relay(st('a'))).status).toBe(502);
     login = () => new Response('""', { headers: { 'set-cookie': 'c=1' } });
     const r = await relay(st('a'));
-    expect(r.status).toBe(429);
+    expect(r.status).toBe(409);
     expect(r.headers.get('retry-after')).toBe('3600');
     expect(calls).toHaveLength(3);
     c.t = HOUR;
@@ -75,7 +75,7 @@ describe('Space-Track: what leaves the server, whatever visitors send', () => {
     for (let i = 0; i < 600; i++) {
       c.t = i * 12_000;
       const rs = await Promise.all([0, 1, 2].map((k) => relay(st(`u${i}-${k}`))));
-      refused += rs.filter((r) => r.status === 429 && Number(r.headers.get('retry-after')) > 0).length;
+      refused += rs.filter((r) => r.status === 409 && Number(r.headers.get('retry-after')) > 0).length;
     }
     expect(most(at(), MIN)).toBeLessThanOrEqual(20);
     expect(most(at(), HOUR)).toBeLessThanOrEqual(200);
@@ -95,7 +95,7 @@ describe('Space-Track: what leaves the server, whatever visitors send', () => {
     const { c, calls, relay } = setup(upstream({ query: () => new Response('slow down', { status: 429, headers: { 'retry-after': '7200' } }) }));
     expect((await relay(st('a'))).status).toBe(429);
     c.t = 1.9 * HOUR;
-    expect((await relay(st('b'))).status).toBe(429);
+    expect((await relay(st('b'))).status).toBe(409);
     expect(calls).toHaveLength(3);
     c.t = 2 * HOUR;
     await relay(st('b'));
@@ -106,13 +106,13 @@ describe('Space-Track: what leaves the server, whatever visitors send', () => {
 describe('ESA DISCOS: the relay as a whole', () => {
   const get = (token?: string) => new Request(`http://app.test/relay?url=${encodeURIComponent('https://discosweb.esoc.esa.int/api/objects?filter=x')}`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
 
-  it('at most 10 a minute and 200 an hour, with any number of tokens; over it 429 with Retry-After', async () => {
+  it('at most 10 a minute and 200 an hour, with any number of tokens; over it 409 with Retry-After', async () => {
     const { c, calls, relay, at } = setup(() => new Response('{}'));
     let last: Response | undefined;
     for (let i = 0; i < 1500; i++) {
       c.t = i * 5000;
       last = await relay(get(`t${i}`));
-      if (last.status === 429) expect(Number(last.headers.get('retry-after'))).toBeGreaterThan(0);
+      if (last.status === 409) expect(Number(last.headers.get('retry-after'))).toBeGreaterThan(0);
     }
     expect(most(at(), MIN)).toBeLessThanOrEqual(10);
     expect(most(at(), HOUR)).toBeLessThanOrEqual(200);
@@ -124,7 +124,7 @@ describe('ESA DISCOS: the relay as a whole', () => {
     const { c, calls, relay } = setup(() => new Response('', { status: 429, headers: ra ? { 'retry-after': ra } : {} }));
     await relay(get('a'));
     const r = await relay(get('b'));
-    expect([r.status, r.headers.get('retry-after')]).toEqual([429, '600']);
+    expect([r.status, r.headers.get('retry-after')]).toEqual([409, '600']);
     expect(calls).toHaveLength(1);
     c.t = 600_000;
     ra = undefined;

@@ -1,5 +1,5 @@
 import { bodyEntityRecords, bodyPeriodSec, defaultBodies, type BodyRegistry, type FrameId, type Sample } from '@eio/core';
-import { NOT_COLLECTED_NOTE, clearBackoff, isBackedOff, isBlockError, isNotCollected, readBackoff, recordFailure } from '../backoff';
+import { NOT_COLLECTED_NOTE, clearBackoff, isBackedOff, isBlockError, isRelayWait, readBackoff, recordFailure } from '../backoff';
 import { LimitedError } from '../net/limiter';
 import type { Connector } from '../scheduler';
 import { LONG_WINDOW_DAYS, NOT_COLLECTED_STOP, horizonsTime, horizonsWindow, parseHorizonsVectors } from './horizons';
@@ -236,7 +236,7 @@ export const horizonsBodies: Connector = {
       const fail = async (err: unknown, message: string): Promise<void> => {
         retryAt = Math.min(retryAt, (await recordFailure(ctx.store, source, err)).notBefore);
         if (isBlockError(message)) halted = `${target.bodyId} failed with a block or connect error`;
-        else if (isNotCollected(message) && ++waiting >= NOT_COLLECTED_STOP) halted = 'the server is still collecting';
+        else if (isRelayWait(message) && ++waiting >= NOT_COLLECTED_STOP) halted = 'the server is still collecting';
       };
       // no request this time: a table held from before is still shown
       const kept = async (): Promise<void> => {
@@ -268,13 +268,13 @@ export const horizonsBodies: Connector = {
           halted = 'rate limited';
         } else if (res.stale) {
           // an old table is still good (planets move slowly): used, but the failure is counted and a block ends the run
-          failed.push(`${target.bodyId}: stale cache (${isNotCollected(res.error ?? '') ? NOT_COLLECTED_NOTE : (res.error ?? 'download failed').slice(0, 80)})`);
+          failed.push(`${target.bodyId}: stale cache (${isRelayWait(res.error ?? '') ? NOT_COLLECTED_NOTE : (res.error ?? 'download failed').slice(0, 80)})`);
           if (!ctx.http.offline) await fail(res.error ?? 'download failed', res.error ?? '');
         } else await clearBackoff(ctx.store, source);
         if (res.fromCache) cached++;
       } catch (err) {
         const message = (err as Error).message ?? String(err);
-        failed.push(`${target.bodyId}: ${isNotCollected(message) ? NOT_COLLECTED_NOTE : message.slice(0, 100)}`);
+        failed.push(`${target.bodyId}: ${isRelayWait(message) ? NOT_COLLECTED_NOTE : message.slice(0, 100)}`);
         if (ctx.http.offline) continue;
         if (err instanceof LimitedError) {
           retryAt = Math.min(retryAt, err.retryAt);

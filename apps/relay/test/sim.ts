@@ -24,7 +24,9 @@ const HOSTS: Record<string, SourceId> = { 'celestrak.org': 'celestrak', 'ssd.jpl
 export const sourceOf = (url: string): SourceId => HOSTS[new URL(url).host];
 
 const GOOD: Record<SourceId, string> = {
-  celestrak: '[{"OBJECT_NAME":"ISS (ZARYA)"}]', horizons: '{"result":"$$SOE\\n1\\n$$EOE"}', mmgis: '{"type":"FeatureCollection","features":[]}', mast: '{"status":"COMPLETE","data":[]}',
+  celestrak: '[{"OBJECT_NAME":"ISS (ZARYA)","NORAD_CAT_ID":25544,"MEAN_MOTION":15.5,"BSTAR":0.0001}]',
+  horizons: JSON.stringify({ result: '$$SOE\n2461398.5, A.D. 2026-Dec-23 00:00, 1, 2, 3, 4, 5, 6,\n2461399.5, A.D. 2026-Dec-24 00:00, 1, 2, 3, 4, 5, 6,\n$$EOE' }),
+  mmgis: '{"type":"FeatureCollection","features":[{"properties":{"sol":1,"lat":18.4,"lon":77.2}}]}', mast: '{"status":"COMPLETE","data":[]}',
 };
 export const good = (url: string): Response => new Response(GOOD[sourceOf(url)], { status: 200, headers: { 'content-type': 'application/json' } });
 
@@ -74,6 +76,11 @@ export class World {
 
   collector(store: RelayStore, owner: string, sources: SourceId[] = SOURCES): Collector {
     return createCollector({ store, owner, plans: sources.map((id) => PLANS[id]), fetch: this.fetch, userAgent: 'test', log: (l) => this.log.push(l), now: this.now, monotonic: () => this.mono, timer: this.timer, random: () => 0.5 });
+  }
+
+  /** the program (or the computer) stands still for `ms`: whatever became due meanwhile runs late, timers in their order */
+  stall(ms: number): void {
+    this.mono += ms;
   }
 
   /** lets promises that are ready run */

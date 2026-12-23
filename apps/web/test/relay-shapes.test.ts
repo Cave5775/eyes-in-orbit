@@ -79,14 +79,19 @@ describe('the relay accepts every request the app makes, at any time of the day'
   });
 
   it('what the server collects is exactly what the connectors ask for, URL by URL, on any day', () => {
-    for (const day of [0, 1, 40]) {
-      const now = MOMENTS[1] + day * DAY;
+    // day by day around the end of the Dimorphos record (2027-06-30), and over the coming years
+    const end = Date.parse('2027-06-30T12:00:00Z');
+    const days = [...[0, 1, 40, 400, 800, 1500, 3000].map((d) => MOMENTS[1] + d * DAY), ...Array.from({ length: 60 }, (_, i) => end + (i - 50) * DAY)];
+    const sizes = new Set<number>();
+    for (const now of days) {
       const urls = realUrls(now);
       for (const [source, list] of Object.entries(urls)) {
-        const server = PLANS[source as keyof typeof PLANS].jobs.map((j) => new URL(j.url(now)).href).sort();
+        const server = PLANS[source as keyof typeof PLANS].jobs.filter((j) => j.activeAt?.(now) ?? true).map((j) => new URL(j.url(now)).href).sort();
+        if (source === 'horizons') sizes.add(server.length);
         expect(server, source).toEqual([...new Set(list.map((u) => new URL(u).href))].sort());
       }
     }
+    expect([...sizes].sort()).toEqual([79, 80]);
   });
 });
 
