@@ -195,6 +195,7 @@ export function createEarthMaterial(sun: THREE.Vector3, texture: THREE.Texture |
       uDetail: { value: EMPTY_DETAIL },
       uDetailBox: { value: new THREE.Vector4(0, 0, 1, 1) },
       uDetailOn: { value: 0 },
+      uDetailFeather: { value: 0.04 },
     },
     vertexShader: /* glsl */ `
       #include <common>
@@ -210,7 +211,7 @@ export function createEarthMaterial(sun: THREE.Vector3, texture: THREE.Texture |
     fragmentShader: /* glsl */ `
       #include <logdepthbuf_pars_fragment>
       uniform vec3 uSun; uniform float uShade; uniform sampler2D uTex; uniform float uHasTex;
-      uniform sampler2D uDetail; uniform vec4 uDetailBox; uniform float uDetailOn;
+      uniform sampler2D uDetail; uniform vec4 uDetailBox; uniform float uDetailOn; uniform float uDetailFeather;
       varying vec3 vL; varying vec3 vN; varying vec2 vUv;
       ${NOISE}
       const float FLATTENING = 1.0 / 298.257223563;
@@ -228,7 +229,7 @@ export function createEarthMaterial(sun: THREE.Vector3, texture: THREE.Texture |
           // close-up detail: sampled everywhere (derivatives stay uniform), used inside the atlas box with a soft edge
           vec2 duv = (guv - uDetailBox.xy) / (uDetailBox.zw - uDetailBox.xy);
           vec4 det = texture2D(uDetail, clamp(duv, 0.0, 1.0));
-          float edge = smoothstep(0.0, 0.04, min(min(duv.x, 1.0 - duv.x), min(duv.y, 1.0 - duv.y))) * uDetailOn;
+          float edge = smoothstep(0.0, uDetailFeather, min(min(duv.x, 1.0 - duv.x), min(duv.y, 1.0 - duv.y))) * uDetailOn;
           base = base * (1.0 - det.a * edge) + det.rgb * edge;
         } else {
           float h = fbm(vL * 2.4 + 3.1);

@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ALADIN_URL, ALADIN_VERSION, MAX_FOV_DEG, aladinRotationDeg, createSkyView, liveSkyView, loadAladin, resetAladinLoader, resetLiveSkyView, type AladinGlobal } from '../src/lib/aladin';
+import { ALADIN_PATH, ALADIN_SHA256, ALADIN_URL, aladinUrl, ALADIN_VERSION, MAX_FOV_DEG, aladinRotationDeg, createSkyView, liveSkyView, loadAladin, resetAladinLoader, resetLiveSkyView, type AladinGlobal } from '../src/lib/aladin';
 
 function fakeAladin() {
   const calls: unknown[][] = [];
@@ -23,9 +26,27 @@ function fakeAladin() {
 afterEach(() => { resetAladinLoader(); resetLiveSkyView(); vi.useRealTimers(); });
 
 describe('aladin adapter', () => {
-  it('pins an exact released version on the jsDelivr CDN', () => {
+  it('pins an exact released version served by the app itself, not a CDN', () => {
     expect(ALADIN_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(ALADIN_URL).toBe(`https://cdn.jsdelivr.net/npm/aladin-lite@${ALADIN_VERSION}/dist/aladin.js`);
+    expect(ALADIN_PATH).toBe(`vendor/aladin-lite-${ALADIN_VERSION}/aladin.js`);
+    expect(ALADIN_URL).toBe(`/${ALADIN_PATH}`);
+    expect(ALADIN_URL).not.toMatch(/^https?:/);
+  });
+
+  it('resolves the module under the base path, also for a sub-path or relative base', () => {
+    expect(aladinUrl('/', 'https://x.test/app/')).toBe(`https://x.test/${ALADIN_PATH}`);
+    expect(aladinUrl('/sky/', 'https://x.test/sky/')).toBe(`https://x.test/sky/${ALADIN_PATH}`);
+    expect(aladinUrl('/sky', 'https://x.test/sky/')).toBe(`https://x.test/sky/${ALADIN_PATH}`);
+    expect(aladinUrl('./', 'https://x.test/sky/page/')).toBe(`https://x.test/sky/page/${ALADIN_PATH}`);
+    expect(aladinUrl('/sky/')).toBe(`/sky/${ALADIN_PATH}`);
+  });
+
+  it('the vendored file is byte-identical to the recorded release, with its licence and notice beside it', () => {
+    const dir = fileURLToPath(new URL(`../public/vendor/aladin-lite-${ALADIN_VERSION}/`, import.meta.url));
+    const bytes = readFileSync(`${dir}aladin.js`);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(ALADIN_SHA256);
+    for (const f of ['COPYING', 'LICENSE', 'NOTICE.md']) expect(existsSync(`${dir}${f}`)).toBe(true);
+    expect(readFileSync(`${dir}NOTICE.md`, 'utf8')).toContain(ALADIN_SHA256);
   });
 
   it('imports the module once, waits for A.init and resolves with the default export; a second call reuses it', async () => {

@@ -1,6 +1,6 @@
 /**
  * What each data stream provides, for the Data streams popup. Keyed by connector id: the server's ids plus the ids the
- * mock health list uses (see mock/generators.ts mockHealth). Static text; the live state comes from `/api/health`.
+ * mock health list uses (see mock/generators.ts mockHealth). Static text; the live state comes from the data worker's health.
  */
 export interface FeedInfo {
   name: string;
@@ -146,7 +146,7 @@ export const FEED_CATALOG: Record<string, FeedInfo> = {
 export const SKY_IMAGERY_ID = 'sky-imagery';
 export const SKY_IMAGERY: FeedInfo = {
   name: 'Sky imagery (HiPS)',
-  provides: 'The Sky view: the Aladin Lite library (cdn.jsdelivr.net, loaded on first use) and the survey tiles (HiPS) from IRSA, ESA, CASDA or CDS servers, whichever answers first. Fetched by your browser, not by the server; nothing is requested until a Sky view is started.',
+  provides: 'The Sky view: the Aladin Lite library (served by this app, loaded on first use) and the survey tiles (HiPS) from IRSA, ESA, CASDA or CDS servers, whichever answers first. Fetched by your browser, not by the server; nothing is requested until a Sky view is started.',
   source: 'CDS Aladin Lite; IRSA, ESA, CASDA and CDS HiPS servers',
   link: 'https://aladin.cds.unistra.fr/AladinLite/',
 };
@@ -160,7 +160,7 @@ export function feedInfo(id: string): FeedInfo {
 export const DSN_FEEDS: ReadonlySet<string> = new Set(['dsn', 'dsn-now', 'dsn-xml']);
 
 /**
- * The server connector whose credentials (`GET /api/credentials`, `CredentialInfo.connector`) a feed's popup section edits,
+ * The engine connector whose credentials (`api.credentials()`, `CredentialInfo.connector`) a feed's popup section edits,
  * or null when the feed needs none. Covers the mock id of Launch Library 2.
  */
 const CREDENTIAL_CONNECTOR: Record<string, string> = {

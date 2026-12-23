@@ -15,7 +15,7 @@ import { minorPlanetRecord } from '../scene/minor-planets';
 import { rememberPicked } from '../lib/minor-planet-recent';
 import { SceneController, type PathLabel, type SceneStats } from '../scene/SceneController';
 import { usePanels } from '../state/panels';
-import { api } from '../api/client';
+import { api, dataReady } from '../api/client';
 import { hasTraverse } from '@eio/core';
 import { traverseRetryMs } from '../lib/traverse';
 import { clock, runtime, type CameraCommands } from '../state/runtime';
@@ -24,6 +24,7 @@ import { leaveSkyView } from '../state/sky-flow';
 import { useSkin } from '../state/skin';
 import { useStore } from '../state/store';
 import { useView } from '../state/view';
+import { useMinorPlanetStatus } from '../state/minor-planet-status';
 import { FrameBar } from './FrameBar';
 import { PickPopup, type PickItem } from './PickPopup';
 import { SkyMarkers } from './SkyMarkers';
@@ -90,7 +91,7 @@ export function SceneView() {
   // the popup describes where objects were under the cursor: any selection change (a list click, the browser, a hotkey) retires it
   useEffect(() => setPick(null), [selectedId]);
 
-  // a rover's whole traverse (GET /api/traverse/:id) is fetched when it is selected; the scene draws it on the planet while it stays selected
+  // a rover's whole traverse (`api.traverse`) is fetched when it is selected; the scene draws it on the planet while it stays selected
   useEffect(() => {
     if (!selectedId || !hasTraverse(selectedId)) return;
     let live = true;
@@ -140,6 +141,8 @@ export function SceneView() {
         store.getState().removeEntities(r.evict);
       },
       tileUrl: (layer, z, x, y) => api.mapTile(layer, z, x, y),
+      tileBytes: (ref) => dataReady.then(() => api.tile(ref)),
+      bodyTexture: (id, preview) => dataReady.then(() => api.bodyTexture(id, preview)),
       onPickMany: (ids, total, x, y) => {
         const ents = store.getState().entities;
         const items: PickItem[] = [];
@@ -229,6 +232,8 @@ export function SceneView() {
       if (v.surfaceAuto !== p.surfaceAuto) ctl.setSurfaceAuto(v.surfaceAuto);
       if (v.smoothCamera !== p.smoothCamera) ctl.setSmoothCamera(v.smoothCamera);
     });
+    ctl.setMinorPlanetState(useMinorPlanetStatus.getState().status.state);
+    const unsubMp = useMinorPlanetStatus.subscribe((s, p) => { if (s.status.state !== p.status.state) ctl.setMinorPlanetState(s.status.state); });
     const unsubSkin = useSkin.subscribe((s, p) => { if (s.skin !== p.skin) ctl.refreshPalette(); });
     ctl.setEntities(s0.entities);
     ctl.setLaunches(s0.launches);
@@ -269,6 +274,7 @@ export function SceneView() {
       clearInterval(timer);
       unsub();
       unsubView();
+      unsubMp();
       unsubSkin();
       if (runtime.onFitRequest) runtime.onFitRequest = undefined;
       if (runtime.camera === camera) runtime.camera = undefined; // StrictMode remounts: only clear our own

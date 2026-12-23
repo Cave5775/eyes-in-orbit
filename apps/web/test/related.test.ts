@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DsnSnapshot, EntityRecord, Launch } from '@eio/core';
-import { relatedFor } from '../src/lib/related';
+import { relatedFor, stationLinks } from '../src/lib/related';
 
 const rec = (over: Partial<EntityRecord> & { id: string }): EntityRecord => ({
   name: over.id, kind: 'satellite', bodyId: 'EARTH', aliases: {}, updatedAt: 0, ...over,
@@ -54,6 +54,22 @@ describe('relatedFor', () => {
     const r = relatedFor(booster, { entities: mapOf(lz, pad, booster, drone), launches: [], dsn: null });
     expect(r.ids.sort()).toEqual(['booster-1', 'drone-1', 'lz-1', 'pad-1']);
     expect(r.points).toEqual([{ latDeg: 28.6082, lonDeg: -80.6041 }]);
+  });
+
+  it('lists the links of a DSN station, signals first, and nothing for a probe or another station', () => {
+    const madrid = rec({ id: 'dsn-madrid', name: 'Madrid DSN Complex', kind: 'ground_station', aliases: { dsn: 'Madrid' } });
+    const dsn = {
+      fetchedAt: 0,
+      links: [
+        { dish: 'DSS-63', complex: 'Madrid', spacecraft: ['VGR1'], downlink: { active: false } },
+        { dish: 'DSS-14', complex: 'Goldstone', spacecraft: ['JNO'], downlink: { active: true } },
+        { dish: 'DSS-53', complex: 'Madrid', spacecraft: ['SOHO'], downlink: { active: true } },
+      ],
+    } as DsnSnapshot;
+    expect(stationLinks(madrid, dsn)?.map((l) => l.dish)).toEqual(['DSS-53', 'DSS-63']);
+    expect(stationLinks(madrid, null)).toEqual([]);
+    expect(stationLinks(rec({ id: 'dsn-VGR1', kind: 'probe', aliases: { dsn: 'VGR1' } }), dsn)).toBeUndefined();
+    expect(stationLinks(rec({ id: 'obs-palomar', kind: 'ground_station' }), dsn)).toBeUndefined();
   });
 
   it('links a DSN ground station with the probes it is linked to (not the other way round)', () => {

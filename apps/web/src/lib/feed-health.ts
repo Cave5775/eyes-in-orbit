@@ -17,8 +17,9 @@ export const FEED_BADGE: Record<FeedLevel, string> = { ok: 'OK', orange: 'WARN',
 export const REASON_WORDS: Record<FeedReason, string> = {
   ok: 'receiving data',
   idle: 'not running yet',
-  disabled: 'disabled (DISABLED_CONNECTORS)',
-  offline: 'offline mode (OFFLINE=1)',
+  running: 'first load in progress',
+  disabled: 'disabled',
+  offline: 'offline mode',
   stub: 'not implemented',
   'no-credentials': 'needs credentials',
   partial: 'partial data, some groups or targets failed',
@@ -80,7 +81,7 @@ export function feedView(h: ConnectorHealth): FeedView {
   const f = feedOf(h);
   const retry = f.retryUtc ?? (f.level === 'orange' || f.level === 'red' ? (h.nextRunAt ? hhmmZ(h.nextRunAt) : undefined) : undefined);
   const words = REASON_WORDS[f.reason];
-  const badge = FEED_BADGE[f.level];
+  const badge = f.reason === 'running' ? 'LOAD' : FEED_BADGE[f.level];
   const note = f.note;
   const budget = budgetText(h);
   const limited = limitedText(h);

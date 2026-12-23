@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EARTH, EntityGraph, MARS, MOON, Sgp4Provider, bodyEntityRecords, defaultBodies, norm, providerFromSpec, stateToGeodetic, type EntityRecord } from '@eio/core';
 import {
   makeOmm, mockDsn, mockGroundAndProbes, mockIssFix, mockLaunches, mockNews, mockSatellites, mulberry32,
@@ -249,5 +249,31 @@ describe('mock non-SGP4 entities', () => {
     expect(Math.abs(fix.latitude)).toBeLessThanOrEqual(51.7);
     expect(fix.velocityKmh).toBeGreaterThan(26_000);
     expect(['daylight', 'eclipsed']).toContain(fix.visibility);
+  });
+});
+
+import { createMockApi } from '../src/mock/mock-api';
+describe('mock Api body maps', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('streams a map straight from its source (no store, no limiter), once per body, and gives each caller its own buffer', async () => {
+    const jpeg = new Uint8Array(150_000).fill(1);
+    jpeg.set([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 2, 0, 4, 0, 3], 0);
+    const f = vi.fn(async () => new Response(jpeg, { status: 200 }));
+    vi.stubGlobal('fetch', f);
+    const api = createMockApi(NOW, 10);
+    const [a, b] = await Promise.all([api.bodyTexture('MOON'), api.bodyTexture('MOON')]);
+    expect(a!.byteLength).toBe(150_000);
+    expect(a).not.toBe(b);
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(f.mock.calls[0]).toEqual(['https://threejs.org/examples/textures/planets/moon_1024.jpg']);
+  });
+  it('gives null for a body without a map, an error page, a failed request and a preview the body does not have', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<xml/>', { status: 200 })));
+    const api = createMockApi(NOW, 10);
+    expect(await api.bodyTexture('SATURN')).toBeNull();
+    expect(await api.bodyTexture('MARS')).toBeNull();
+    expect(await api.bodyTexture('MARS', true)).toBeNull();
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+    expect(await api.bodyTexture('EARTH')).toBeNull();
   });
 });

@@ -1,14 +1,18 @@
-import { Fragment, useRef } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { DSN_FEEDS, SKY_IMAGERY, SKY_IMAGERY_ID, credentialConnector, feedInfo } from '../lib/feed-catalog';
 import { mirrors } from '../lib/hips-mirror';
 import { SURVEYS } from '../lib/observatories';
 import { CONN_LABEL, feedCounts, feedView, sortFeeds } from '../lib/feed-health';
 import { fmtAgo, fmtUtc } from '../lib/format';
+import { describeStorage } from '../lib/storage-line';
+import { api } from '../api/client';
+import type { StorageInfo } from '../api/types';
 import { useDataStreams } from '../state/data-streams';
 import { useStore } from '../state/store';
 import { CredentialsSection } from './CredentialsSection';
 import { useDismiss, useWallNow } from './hooks';
 import { DsnSection } from './DsnSection';
+import { MinorPlanetsControl } from './MinorPlanetsControl';
 import { StreamUrlInput } from './StreamUrlInput';
 
 const hhmmZ = (ms: number): string => new Date(ms).toISOString().slice(11, 16) + 'Z';
@@ -130,7 +134,28 @@ function StatusLine() {
       <b>{label}</b>
       {count > 0 && <span className="mono dim">{count.toLocaleString('en-US')} objects</span>}
       {serverTime != null && <span className="mono dim">server {fmtUtc(serverTime)} UTC</span>}
+      <StorageLine />
     </div>
+  );
+}
+
+/** Browser storage in one compact line: usage of quota and whether the browser keeps it, or a warning (memory only, writes failing). Re-read while the popup is open. */
+function StorageLine() {
+  const [info, setInfo] = useState<StorageInfo | undefined>();
+  useEffect(() => {
+    let live = true;
+    const read = () => api.health().then((h) => { if (live) setInfo(h.storage); }, () => undefined);
+    void read();
+    const t = setInterval(read, 15_000);
+    return () => { live = false; clearInterval(t); };
+  }, []);
+  const line = describeStorage(info);
+  if (!line) return null;
+  return (
+    <span className="ds-storage" data-tone={line.tone} title={line.title}>
+      {line.warning && <span className="chip bad">{line.warning}</span>}
+      <span className="mono dim">{line.text}</span>
+    </span>
   );
 }
 
@@ -168,6 +193,7 @@ function FeedDetail({ id, now }: { id: string; now: number }) {
         </dd>
       </dl>
       {DSN_FEEDS.has(id) && <DsnSection />}
+      {id === 'minor-planets' && <MinorPlanetsControl />}
       {credentialConnector(id) && <CredentialsSection connector={credentialConnector(id)!} />}
     </>
   );
