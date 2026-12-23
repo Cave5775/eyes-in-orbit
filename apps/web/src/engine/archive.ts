@@ -1,5 +1,5 @@
 import { WINDOW_YEARS, archiveAnswer, msToMjd, parseMast, planArchiveAsk, type ArchiveImagesResult, type EntityRecord, type MastParsed } from '@eio/core';
-import { clearBackoff, isBackedOff, readBackoff, recordFailure } from './backoff';
+import { NOT_COLLECTED_NOTE, clearBackoff, isBackedOff, isRelayWait, relayWaitMs, readBackoff, recordFailure } from './backoff';
 import { LimitedError, type Http } from './http';
 import type { KvStore } from './store';
 
@@ -75,8 +75,8 @@ export class ArchiveImagesService {
       if (row) return { ...archiveAnswer({ ...base, fetchedAt: row.fetchedAt }, spec, target, row.value), fromCache: true, reason, limitedUntil: gate.notBefore };
       return { ...base, status: 'error', reason, limitedUntil: gate.notBefore };
     }
-    // OFFLINE=1 is a choice, not a failure of the source: it never closes the gate
-    const fail = async (e: unknown): Promise<void> => { if (!http.offline) await recordFailure(store, source, e, t); };
+    // OFFLINE=1 is a choice, not a failure of the source: it never closes the gate. Nor does a list the server has not collected yet: the others may be there
+    const fail = async (e: Error): Promise<void> => { if (!http.offline && !isRelayWait(e.message)) await recordFailure(store, source, e, t); };
     try {
       const since = t - WINDOW_YEARS * 365.25 * 86_400_000;
       const r = await http.cachedFetch<MastParsed>(key, mastUrl(collection, target, since), TTL_MS, parseMast, undefined, { source: 'mast', mode: 'demand' });
@@ -86,8 +86,10 @@ export class ArchiveImagesService {
       return { ...archiveAnswer({ ...base, fetchedAt: r.fetchedAt }, spec, target, r.value), ...(r.fromCache ? { fromCache: true } : {}) };
     } catch (err) {
       if (err instanceof LimitedError) return { ...base, status: 'error', reason: `Request limit: ${err.message}`, limitedUntil: err.retryAt };
-      await fail(err);
-      return { ...base, status: 'error', reason: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
+      const e = err instanceof Error ? err : new Error(String(err));
+      if (isRelayWait(e.message)) return { ...base, status: 'error', reason: NOT_COLLECTED_NOTE, limitedUntil: t + relayWaitMs(e.message, t) };
+      await fail(e);
+      return { ...base, status: 'error', reason: e.message.slice(0, 300) };
     }
   }
 }

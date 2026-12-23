@@ -1,8 +1,8 @@
-import { bodyEntityRecords, bodyPeriodSec, defaultBodies, type BodyRegistry, type FrameId } from '@eio/core';
-import { clearBackoff, isBackedOff, isBlockError, readBackoff, recordFailure } from '../backoff';
+import { bodyEntityRecords, bodyPeriodSec, defaultBodies, type BodyRegistry, type FrameId, type Sample } from '@eio/core';
+import { NOT_COLLECTED_NOTE, clearBackoff, isBackedOff, isBlockError, isRelayWait, readBackoff, recordFailure } from '../backoff';
 import { LimitedError } from '../net/limiter';
 import type { Connector } from '../scheduler';
-import { horizonsTime, horizonsWindow, parseHorizonsVectors } from './horizons';
+import { LONG_WINDOW_DAYS, NOT_COLLECTED_STOP, horizonsTime, horizonsWindow, parseHorizonsVectors } from './horizons';
 
 const API = 'https://ssd.jpl.nasa.gov/api/horizons.api';
 /** planets move slowly: a day-old table is as good as a new one */
@@ -177,7 +177,7 @@ export function bodyCacheKey(t: BodyTarget): string {
 
 /**
  * Horizons API query for one body: ICRF vectors (km, km/s) relative to `t.center`, CSV, `t.stepMin` steps over the window around `nowMs`, rounded to the UTC day
- * (`horizonsWindow`: identical for every visitor of the day, so the relay's cache serves them; up to one day of rows more than `targetRows`).
+ * (`horizonsWindow`: identical for every visitor of the day, so a cache in front of the relay can serve them; up to one day of rows more than `targetRows`).
  */
 export function bodyUrl(t: BodyTarget, nowMs: number): string {
   const [start, stop] = horizonsWindow(nowMs, Math.round(t.pastDays * DAY_MS), Math.round(t.futureDays * DAY_MS));
@@ -210,7 +210,7 @@ export function bodyUrl(t: BodyTarget, nowMs: number): string {
  * registry (`setBodyStream`), where they replace the Kepler orbit inside the window.
  *
  * Per target soft failures (the others carry on), a persistent per-target backoff (IndexedDB), a block error (HTTP 403/429,
- * unreachable host) ends the run, requests are 1.5 s apart, cache TTL 24 h, refresh every 12 h. Offline only the
+ * unreachable host) or several tables in a row that the server has not collected yet end the run, requests are 1.5 s apart, cache TTL 24 h, refresh every 12 h. Offline only the
  * cache is read; without it the entities keep the analytic fallback and the run is not an error.
  */
 export const horizonsBodies: Connector = {
@@ -219,29 +219,48 @@ export const horizonsBodies: Connector = {
   startDelayMs: 8000,
   async run(ctx) {
     const failed: string[] = [];
-    let cached = 0, n = 0, retryAt = Infinity;
+    let cached = 0, n = 0, waiting = 0, retryAt = Infinity;
     let halted: string | undefined;
     const records = new Map(bodyEntityRecords().map((r) => [r.id, r]));
     const targets = activeBodyTargets(Date.now());
     for (const target of targets) {
       const id = `body-${target.bodyId.toLowerCase()}`;
+      const source = `horizons-bodies:${target.bodyId}`;
+      const show = (samples: Sample[]): void => {
+        const prev = ctx.hub.graph.get(id) ?? records.get(id);
+        if (!prev) throw new Error('no body entity');
+        ctx.hub.upsert({ ...prev, provider: { type: 'body', bodyId: target.bodyId, ephemeris: { frame: target.frame, samples } } });
+        n++;
+      };
+      /** counts the failure (a table that is not collected yet only sets a waiting time) and says when to ask again */
+      const fail = async (err: unknown, message: string): Promise<void> => {
+        retryAt = Math.min(retryAt, (await recordFailure(ctx.store, source, err)).notBefore);
+        if (isBlockError(message)) halted = `${target.bodyId} failed with a block or connect error`;
+        else if (isRelayWait(message) && ++waiting >= NOT_COLLECTED_STOP) halted = 'the server is still collecting';
+      };
+      // no request this time: a table held from before is still shown
+      const kept = async (): Promise<void> => {
+        const row = await ctx.store.get<Sample[]>(bodyCacheKey(target));
+        if (!row) return;
+        show(row.value);
+        cached++;
+      };
       if (halted) {
+        await kept();
         failed.push(`${target.bodyId}: skipped (${halted})`);
         continue;
       }
-      const source = `horizons-bodies:${target.bodyId}`;
       const gate = await readBackoff(ctx.store, source);
       if (isBackedOff(gate)) {
         retryAt = Math.min(retryAt, gate.notBefore);
+        await kept();
         failed.push(`${target.bodyId}: waiting (${gate.message?.slice(0, 60) ?? 'earlier failure'})`);
         continue;
       }
       try {
-        const res = await ctx.cachedFetch(bodyCacheKey(target), bodyUrl(target, Date.now()), TTL_MS, parseHorizonsVectors, undefined, { source: 'horizons', mode: 'poll' });
-        const prev = ctx.hub.graph.get(id) ?? records.get(id);
-        if (!prev) throw new Error('no body entity');
-        ctx.hub.upsert({ ...prev, provider: { type: 'body', bodyId: target.bodyId, ephemeris: { frame: target.frame, samples: res.value } } });
-        n++;
+        const res = await ctx.cachedFetch(bodyCacheKey(target), bodyUrl(target, Date.now()), TTL_MS, parseHorizonsVectors, undefined, { source: 'horizons', mode: 'poll', ttlFromArrival: target.futureDays >= LONG_WINDOW_DAYS });
+        show(res.value);
+        if (!res.fromCache) waiting = 0;
         if (res.limitedUntil !== undefined) {
           // the limiter refused the download: not a failure of the source (no backoff gate); the rest of the run stays off the network
           retryAt = Math.min(retryAt, res.limitedUntil);
@@ -249,24 +268,20 @@ export const horizonsBodies: Connector = {
           halted = 'rate limited';
         } else if (res.stale) {
           // an old table is still good (planets move slowly): used, but the failure is counted and a block ends the run
-          failed.push(`${target.bodyId}: stale cache (${(res.error ?? 'download failed').slice(0, 80)})`);
-          if (!ctx.http.offline) {
-            retryAt = Math.min(retryAt, (await recordFailure(ctx.store, source, res.error ?? 'download failed')).notBefore);
-            if (isBlockError(res.error ?? '')) halted = `${target.bodyId} failed with a block or connect error`;
-          }
+          failed.push(`${target.bodyId}: stale cache (${isRelayWait(res.error ?? '') ? NOT_COLLECTED_NOTE : (res.error ?? 'download failed').slice(0, 80)})`);
+          if (!ctx.http.offline) await fail(res.error ?? 'download failed', res.error ?? '');
         } else await clearBackoff(ctx.store, source);
         if (res.fromCache) cached++;
       } catch (err) {
         const message = (err as Error).message ?? String(err);
-        failed.push(`${target.bodyId}: ${message.slice(0, 100)}`);
+        failed.push(`${target.bodyId}: ${isRelayWait(message) ? NOT_COLLECTED_NOTE : message.slice(0, 100)}`);
         if (ctx.http.offline) continue;
         if (err instanceof LimitedError) {
           retryAt = Math.min(retryAt, err.retryAt);
           halted = 'rate limited';
           continue;
         }
-        retryAt = Math.min(retryAt, (await recordFailure(ctx.store, source, err)).notBefore);
-        if (isBlockError(message)) halted = `${target.bodyId} failed with a block or connect error`;
+        await fail(err, message);
       }
     }
     if (!n && ctx.http.offline) {

@@ -24,11 +24,11 @@ const ROW = {
 };
 
 /** A fake relay that records requests: the answer is the relay contract's (query response status and body). */
-function fakeRelay(answer: { status?: number; body?: string } = {}) {
+function fakeRelay(answer: { status?: number; body?: string; retryAfter?: string } = {}) {
   const calls: { url: string; method: string; headers: Record<string, string>; body: { identity: string; password: string; query: string } }[] = [];
   const impl = vi.fn(async (url: string, init: RequestInit = {}) => {
     calls.push({ url, method: init.method ?? 'GET', headers: Object.fromEntries(new Headers(init.headers).entries()), body: JSON.parse(String(init.body)) });
-    return new Response(answer.body ?? JSON.stringify([ROW]), { status: answer.status ?? 200, headers: { 'content-type': 'application/json' } });
+    return new Response(answer.body ?? JSON.stringify([ROW]), { status: answer.status ?? 200, headers: { 'content-type': 'application/json', ...(answer.retryAfter ? { 'retry-after': answer.retryAfter } : {}) } });
   }) as unknown as typeof fetch & { mock: unknown };
   return { impl, calls };
 }
@@ -132,7 +132,7 @@ describe('Space-Track limits', () => {
 
 describe('spacetrack connector', () => {
   const creds = (v: Record<string, string>): CredentialSource => ({ get: async (k) => v[k] });
-  function setup(c: CredentialSource, answer?: { status?: number; body?: string }, over: { offline?: boolean } = {}) {
+  function setup(c: CredentialSource, answer?: { status?: number; body?: string; retryAfter?: string }, over: { offline?: boolean } = {}) {
     const f = fakeRelay(answer);
     const store = new MemoryKv();
     const hub = new Hub(0);
@@ -147,6 +147,22 @@ describe('spacetrack connector', () => {
     const s = setup(creds({ spacetrackUser: 'u' }));
     await expect(s.connector.run!(s.ctx as never)).rejects.toThrow(NEEDS_CREDENTIALS);
     expect(s.f.calls).toHaveLength(0);
+  });
+
+  it('the relay\'s own limit (409) is waited out for its Retry-After, without a block or a counted failure; a real 429 blocks 6 h', async () => {
+    const run = async (status: number) => {
+      const s = setup(creds({ spacetrackUser: 'u', spacetrackPassword: 'p' }), { status, body: '{"error":"relay limit reached","stage":"login"}', retryAfter: '1800' });
+      await expect(s.connector.run!(s.ctx as never)).rejects.toThrow(`HTTP ${status}`);
+      const gate = (await readBackoff(s.store, 'spacetrack'))!;
+      return { failures: gate.failures, wait: gate.notBefore - Date.now(), block: (await s.ctx.http.limiter.state(SPACETRACK_SOURCE)).blockedUntil };
+    };
+    const own = await run(409);
+    expect(own).toMatchObject({ failures: 0, block: undefined });
+    expect(own.wait).toBeGreaterThan(1_790_000);
+    expect(own.wait).toBeLessThanOrEqual(1_800_000);
+    const theirs = await run(429);
+    expect(theirs.failures).toBe(1);
+    expect(theirs.block! - Date.now()).toBeGreaterThan(5.9 * 3600_000);
   });
 
   it('downloads Starlink element sets, upserts them as starlink satellites and caches them for 3 h', async () => {

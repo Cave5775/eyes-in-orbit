@@ -19,7 +19,7 @@ export interface SourceLimit {
   blockOn?: Record<number, number>;
   /** after `count` failed responses within `windowMs` stop for `blockMs` */
   failureStop?: { count: number; windowMs: number; blockMs: number };
-  /** statuses that are the relay's own report and not a refusal by the source: they never count toward `failureStop` */
+  /** statuses that are the relay's own report and not a refusal by the source: they never count toward `failureStop` or `backoff` */
   notRefusals?: number[];
   /** exponential block after failures: base * 2^(n-1), at most `maxMs`; `statuses` limits it to those HTTP statuses (network errors always count) */
   backoff?: { baseMs: number; maxMs: number; statuses?: number[] };
@@ -38,15 +38,14 @@ const MIN = 60_000, HOUR = 3_600_000;
 
 export const LIMITS: Record<string, SourceLimit> = {
   // https://celestrak.org/usage-policy.php : one download per group per 3 h (cache TTL), stop after repeated non-200 answers.
-  // By default the call goes to the relay, whose hourly cache answers most of them (the relay itself downloads a group at most every 2 h).
-  // A 403 is CelesTrak's own refusal of a repeat download (the relay passes it on only when it has no stale copy): 3 h. A 429 or 503 is
-  // more likely the relay's own "budget used up / backing off" with a Retry-After (which wins when longer), so 429 blocks 30 min, not hours
+  // By default the call goes to the relay, which answers from the copy its server collected and never asks CelesTrak because of a visitor.
+  // A 403 or 429 is CelesTrak's own refusal and reaches the browser only when it calls CelesTrak directly (VITE_CELESTRAK_DIRECT=1)
   celestrak: {
     label: 'CelesTrak', policy: 'https://celestrak.org/usage-policy.php',
     minSpacingMs: 2000, perHour: 15, opaqueIsAnswer: true,
     blockOn: { 403: 3 * HOUR, 429: 30 * MIN },
     failureStop: { count: 3, windowMs: 2 * HOUR, blockMs: 24 * HOUR },
-    // relay: 409 = this group was already downloaded in this update cycle, 502 / 504 = CelesTrak could not be reached (the connector's gates hold these back)
+    // 409 = the relay's server has not collected this group yet, 502 / 504 = the relay or CelesTrak could not be reached (the connector's gates hold these back)
     notRefusals: [409, 502, 504],
   },
   // https://www.space-track.org/documentation : < 30 requests/min and < 300/h; we ask far less
@@ -83,8 +82,8 @@ export const LIMITS: Record<string, SourceLimit> = {
   horizons: {
     label: 'JPL Horizons', policy: 'unpublished (HTTP 503 = overloaded)',
     minSpacingMs: 1500, perHour: 120,
-    // the relay passes Horizons' 429/503 through (and answers 429/503 itself, with a Retry-After, when its hourly budget for Horizons is used up
-    // or it is backing off) and answers 502/504 when Horizons is unreachable or slow; a longer Retry-After (exposed by the relay) wins over these floors
+    // the relay answers from the copies its server collected (409: none yet, no block), so these mean that the relay's own host is overloaded or
+    // unreachable; a longer Retry-After wins over these floors
     blockOn: { 503: 15 * MIN, 429: 15 * MIN, 502: 15 * MIN, 504: 15 * MIN },
   },
   // https://wheretheiss.at/w/developer : about one request per second
@@ -130,6 +129,7 @@ export const LIMITS: Record<string, SourceLimit> = {
     minSpacingMs: 1500, perHour: 8,
     blockOn: { 403: 6 * HOUR, 429: 3 * HOUR },
     backoff: { baseMs: 30 * MIN, maxMs: 12 * HOUR },
+    notRefusals: [409], // the relay's server has no copy yet
   },
   // NASA MMGIS map tiles (engine/tiles.ts): small PNGs from the same S3 + CloudFront host, kept in the blob store; 4 at a time. They are direct, not relayed like the waypoint files above (the relay's allow-list has no tile path)
   'mmgis-tiles': {

@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createRelay as createCachingRelay, matchAllowed, type FetchLike, type RelayOptions } from '../src/handler';
+import { createRelay as createFullRelay, matchAllowed, type FetchLike, type RelayOptions } from '../src/handler';
 
-// these tests are about the pass-through plumbing (headers, limits, redirects, CORS): the cache is off there; cache.test.ts covers the cache
-import { allowPostForTests } from './post-entry';
-
-allowPostForTests();
-const createRelay = (o: RelayOptions) => createCachingRelay({ cache: false, ...o });
+// these tests are about the plumbing (headers, sizes, redirects, CORS), so they use the pass-through (ESA DISCOS); shared.test.ts covers the shared sources
+const createRelay = (o: Omit<RelayOptions, 'store'>) => createFullRelay({ store: null, ...o });
 
 interface Call {
   url: string;
@@ -30,6 +27,9 @@ function fake(script: Array<(c: Call, signal?: AbortSignal | null) => Response |
 
 const HORIZONS = 'https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=499';
 const relayUrl = (u: string, base = 'http://app.test/relay') => `${base}?url=${encodeURIComponent(u)}`;
+const DISCOS = 'https://discosweb.esoc.esa.int/api/objects?filter=x';
+/** a request with the user's token, as the engine sends it */
+const discos = (init: RequestInit = {}, base?: string) => new Request(relayUrl(DISCOS, base), { ...init, headers: { authorization: 'Bearer tok', ...(init.headers as Record<string, string>) } });
 const ok = (body = '{}', init: ResponseInit = {}) => new Response(body, { status: 200, headers: { 'content-type': 'application/json' }, ...init });
 
 describe('relay allow-list', () => {
@@ -74,15 +74,16 @@ describe('relay allow-list', () => {
     const relay = createRelay({ fetch: f });
     expect((await relay(new Request('http://app.test/relay'))).status).toBe(400);
     expect((await relay(new Request('http://app.test/other'))).status).toBe(404);
+    expect((await relay(discos({ method: 'POST', body: 'x' }))).status).toBe(405);
     expect((await relay(new Request('http://app.test/relay/nothing'))).status).toBe(404);
-    expect((await relay(new Request(relayUrl(HORIZONS), { method: 'DELETE' }))).status).toBe(405);
+    expect((await relay(discos({ method: 'DELETE' }))).status).toBe(405);
   });
 
   it('honours a different mount point', async () => {
     const { f } = fake([() => ok('x')]);
     const relay = createRelay({ fetch: f, base: '/r' });
-    expect((await relay(new Request(relayUrl(HORIZONS, 'http://h/r')))).status).toBe(200);
-    expect((await relay(new Request(relayUrl(HORIZONS)))).status).toBe(404);
+    expect((await relay(discos({}, 'http://h/r'))).status).toBe(200);
+    expect((await relay(discos())).status).toBe(404);
   });
 });
 
@@ -105,7 +106,7 @@ describe('relay pass-through', () => {
           },
         }),
     ]);
-    const res = await createRelay({ fetch: f })(new Request(relayUrl(HORIZONS)));
+    const res = await createRelay({ fetch: f })(discos());
     expect(res.status).toBe(429);
     expect(await res.text()).toBe('hello');
     expect(res.headers.get('content-type')).toBe('text/plain');
@@ -119,48 +120,26 @@ describe('relay pass-through', () => {
     expect(res.headers.get('content-encoding')).toBeNull();
   });
 
-  it('forwards only accept and content-type, sets a generic user agent, never cookies', async () => {
+  it('forwards only accept, the token and the API version, sets its own user agent, never cookies', async () => {
     const { f, calls } = fake([() => ok()]);
     await createRelay({ fetch: f })(
-      new Request(relayUrl(HORIZONS), {
-        headers: { accept: 'application/json', cookie: 'a=b', authorization: 'Bearer x', 'x-custom': '1', 'user-agent': 'victim-browser', referer: 'http://app.test/' },
+      discos({
+        headers: { accept: 'application/json', cookie: 'a=b', 'discosweb-api-version': '2', 'x-custom': '1', 'user-agent': 'victim-browser', referer: 'http://app.test/' },
       }),
     );
     const h = calls[0].headers;
     expect(h.get('accept')).toBe('application/json');
     expect(h.get('cookie')).toBeNull();
-    expect(h.get('authorization')).toBeNull();
+    expect(h.get('authorization')).toBe('Bearer tok');
+    expect(h.get('discosweb-api-version')).toBe('2');
     expect(h.get('x-custom')).toBeNull();
     expect(h.get('referer')).toBeNull();
     expect(h.get('user-agent')).toMatch(/^EyesInOrbit-relay/);
   });
 
-  it('forwards authorization to discosweb only', async () => {
-    const { f, calls } = fake([() => ok(), () => ok()]);
-    const relay = createRelay({ fetch: f });
-    const headers = { authorization: 'Bearer tok', 'discosweb-apiversion': '2' };
-    await relay(new Request(relayUrl('https://discosweb.esoc.esa.int/api/objects'), { headers }));
-    await relay(new Request(relayUrl(HORIZONS), { headers }));
-    expect(calls[0].headers.get('authorization')).toBe('Bearer tok');
-    expect(calls[0].headers.get('discosweb-apiversion')).toBe('2');
-    expect(calls[1].headers.get('authorization')).toBeNull();
-    expect(calls[1].headers.get('discosweb-apiversion')).toBeNull();
-  });
-
-  it('passes a POST body and content-type to MAST', async () => {
-    const { f, calls } = fake([() => ok()]);
-    const res = await createRelay({ fetch: f })(
-      new Request(relayUrl('https://mast.stsci.edu/api/v0/invoke'), { method: 'POST', body: 'request={"service":"X"}', headers: { 'content-type': 'application/x-www-form-urlencoded' } }),
-    );
-    expect(res.status).toBe(200);
-    expect(calls[0].method).toBe('POST');
-    expect(calls[0].body).toBe('request={"service":"X"}');
-    expect(calls[0].headers.get('content-type')).toBe('application/x-www-form-urlencoded');
-  });
-
   it('answers HEAD without a body', async () => {
     const { f, calls } = fake([() => new Response(null, { status: 200, headers: { 'content-type': 'text/csv' } })]);
-    const res = await createRelay({ fetch: f })(new Request(relayUrl(HORIZONS), { method: 'HEAD' }));
+    const res = await createRelay({ fetch: f })(discos({ method: 'HEAD' }));
     expect(res.status).toBe(200);
     expect(calls[0].method).toBe('HEAD');
   });
@@ -169,7 +148,7 @@ describe('relay pass-through', () => {
     const f: FetchLike = async () => {
       throw new Error('connect ECONNREFUSED 10.1.2.3:443 secret-token');
     };
-    const res = await createRelay({ fetch: f })(new Request(relayUrl(HORIZONS)));
+    const res = await createRelay({ fetch: f })(discos());
     expect(res.status).toBe(502);
     expect(await res.text()).not.toMatch(/10\.1\.2\.3|secret-token/);
   });
@@ -179,66 +158,46 @@ describe('relay redirects', () => {
   const redirect = (to: string, status = 302) => new Response(null, { status, headers: { location: to } });
 
   it('follows a redirect that stays in the allow-list and re-checks each hop', async () => {
-    const { f, calls } = fake([() => redirect('/api/horizons.api?x=2'), () => ok('final')]);
-    const res = await createRelay({ fetch: f })(new Request(relayUrl(HORIZONS)));
+    const { f, calls } = fake([() => redirect('/api/objects?x=2'), () => ok('final')]);
+    const res = await createRelay({ fetch: f })(discos());
     expect(await res.text()).toBe('final');
-    expect(calls[1].url).toBe('https://ssd.jpl.nasa.gov/api/horizons.api?x=2');
+    expect(calls[1].url).toBe('https://discosweb.esoc.esa.int/api/objects?x=2');
+    expect(calls[1].headers.get('authorization')).toBe('Bearer tok');
   });
 
-  it('refuses a redirect out of the allow-list with 403', async () => {
-    const { f, calls } = fake([() => redirect('https://evil.test/steal'), () => ok()]);
-    const res = await createRelay({ fetch: f })(new Request(relayUrl(HORIZONS)));
-    expect(res.status).toBe(403);
-    expect(calls).toHaveLength(1);
-  });
-
-  it('refuses a downgrade to http and a hop to another allowed host only with a matching path', async () => {
-    const a = fake([() => redirect('http://ssd.jpl.nasa.gov/api/horizons.api')]);
-    expect((await createRelay({ fetch: a.f })(new Request(relayUrl(HORIZONS)))).status).toBe(403);
-    const b = fake([() => redirect('https://celestrak.org/other')]);
-    expect((await createRelay({ fetch: b.f })(new Request(relayUrl(HORIZONS)))).status).toBe(403);
-  });
-
-  it('drops the authorization header on a hop to a host that is not discosweb', async () => {
-    const { f, calls } = fake([() => redirect('https://celestrak.org/NORAD/elements/gp.php?G=1'), () => ok()]);
-    await createRelay({ fetch: f })(
-      new Request(relayUrl('https://discosweb.esoc.esa.int/api/objects'), { headers: { authorization: 'Bearer tok' } }),
-    );
-    expect(calls[0].headers.get('authorization')).toBe('Bearer tok');
-    expect(calls[1].headers.get('authorization')).toBeNull();
+  it('refuses a redirect out of the allow-list, a downgrade to http, another path and a shared source, without a second request', async () => {
+    for (const to of ['https://evil.test/steal', 'http://discosweb.esoc.esa.int/api/objects', 'https://discosweb.esoc.esa.int/other', HORIZONS, 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=json']) {
+      const { f, calls } = fake([() => redirect(to), () => ok()]);
+      expect((await createRelay({ fetch: f })(discos())).status, to).toBe(403);
+      expect(calls).toHaveLength(1);
+    }
   });
 
   it('stops after the hop limit', async () => {
-    const { f, calls } = fake([() => redirect(HORIZONS)]);
-    const res = await createRelay({ fetch: f })(new Request(relayUrl(HORIZONS)));
+    const { f, calls } = fake([() => redirect(DISCOS)]);
+    const res = await createRelay({ fetch: f })(discos());
     expect(res.status).toBe(502);
     expect(calls.length).toBeLessThanOrEqual(6);
   });
 
-  it('turns a 303 after POST into a body-less GET', async () => {
-    const { f, calls } = fake([() => redirect('https://mast.stsci.edu/api/v0/invoke?r=1', 303), () => ok()]);
-    await createRelay({ fetch: f })(new Request(relayUrl('https://mast.stsci.edu/api/v0/invoke'), { method: 'POST', body: 'a=b' }));
-    expect(calls[1].method).toBe('GET');
-    expect(calls[1].body).toBe('');
-  });
 });
 
 describe('relay limits', () => {
   it('refuses a declared oversized response with 502', async () => {
     const { f } = fake([() => ok('x', { headers: { 'content-length': '5000' } })]);
-    const res = await createRelay({ fetch: f, maxResponseBytes: 1000 })(new Request(relayUrl(HORIZONS)));
+    const res = await createRelay({ fetch: f, maxResponseBytes: 1000 })(discos());
     expect(res.status).toBe(502);
   });
 
   it('errors the stream when an undeclared body passes the cap', async () => {
     const { f } = fake([() => new Response(new Blob([new Uint8Array(5000)]).stream())]);
-    const res = await createRelay({ fetch: f, maxResponseBytes: 1000 })(new Request(relayUrl(HORIZONS)));
+    const res = await createRelay({ fetch: f, maxResponseBytes: 1000 })(discos());
     await expect(res.arrayBuffer()).rejects.toThrow();
   });
 
   it('passes a body under the cap whole', async () => {
     const { f } = fake([() => new Response(new Uint8Array(900))]);
-    const res = await createRelay({ fetch: f, maxResponseBytes: 1000 })(new Request(relayUrl(HORIZONS)));
+    const res = await createRelay({ fetch: f, maxResponseBytes: 1000 })(discos());
     expect((await res.arrayBuffer()).byteLength).toBe(900);
   });
 
@@ -247,31 +206,23 @@ describe('relay limits', () => {
       new Promise((_res, rej) => {
         init?.signal?.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })));
       });
-    const res = await createRelay({ fetch: f, timeoutMs: 20 })(new Request(relayUrl(HORIZONS)));
+    const res = await createRelay({ fetch: f, timeoutMs: 20 })(discos());
     expect(res.status).toBe(504);
   });
 
-  it('rejects an oversized request body with 413', async () => {
-    const { f, calls } = fake([() => ok()]);
-    const res = await createRelay({ fetch: f })(
-      new Request(relayUrl('https://mast.stsci.edu/api/v0/invoke'), { method: 'POST', body: new Uint8Array(1024 * 1024 + 1) }),
-    );
-    expect(res.status).toBe(413);
-    expect(calls).toHaveLength(0);
-  });
 });
 
 describe('relay CORS', () => {
   it('adds no CORS headers by default (same-origin only)', async () => {
     const { f } = fake([() => ok()]);
-    const res = await createRelay({ fetch: f })(new Request(relayUrl(HORIZONS), { headers: { origin: 'http://other.test' } }));
+    const res = await createRelay({ fetch: f })(discos({ headers: { origin: 'http://other.test' } }));
     expect(res.headers.get('access-control-allow-origin')).toBeNull();
   });
 
   it('echoes an allowed origin and exposes the forwarded headers, errors included', async () => {
     const { f } = fake([() => ok('{}', { headers: { 'content-type': 'application/json', 'retry-after': '3', 'x-ratelimit-remaining': '9' } })]);
     const relay = createRelay({ fetch: f, allowedOrigins: ['http://localhost:5173'] });
-    const res = await relay(new Request(relayUrl(HORIZONS), { headers: { origin: 'http://localhost:5173' } }));
+    const res = await relay(discos({ headers: { origin: 'http://localhost:5173' } }));
     expect(res.headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
     expect(res.headers.get('vary')).toBe('Origin');
     const exposed = res.headers.get('access-control-expose-headers') ?? '';
@@ -280,7 +231,7 @@ describe('relay CORS', () => {
     const denied = await relay(new Request(relayUrl('https://evil.test/'), { headers: { origin: 'http://localhost:5173' } }));
     expect(denied.status).toBe(403);
     expect(denied.headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
-    const other = await relay(new Request(relayUrl(HORIZONS), { headers: { origin: 'http://evil.test' } }));
+    const other = await relay(discos({ headers: { origin: 'http://evil.test' } }));
     expect(other.headers.get('access-control-allow-origin')).toBeNull();
   });
 
@@ -329,7 +280,7 @@ describe('relay space-track', () => {
     const { f, calls } = fake([loginOk, () => ok('[]'), () => ok(''), () => new Response('""', { status: 200 }), () => ok('')]);
     const relay = createRelay({ fetch: f });
     await relay(post(good));
-    const second = await relay(post(good));
+    const second = await relay(post({ ...good, identity: 'other@example.test' }));
     expect(second.status).toBe(401);
     expect(calls[3].headers.get('cookie')).toBeNull();
   });
@@ -345,10 +296,10 @@ describe('relay space-track', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('rejects a query outside /basicspacedata/query/ with 403', async () => {
+  it('rejects a query outside the GP class with 403', async () => {
     const { f, calls } = fake([() => ok()]);
     const relay = createRelay({ fetch: f });
-    for (const query of ['/modeldef/class/gp', '/basicspacedata/query', 'https://evil.test/basicspacedata/query/x', '/basicspacedata/query/../../ajaxauth/logout', '//evil.test/basicspacedata/query/']) {
+    for (const query of ['/modeldef/class/gp', '/basicspacedata/query/class/satcat/x', '/basicspacedata/query/class/gp_history/x', '/basicspacedata/query/class/gp/x/class/satcat', '/basicspacedata/query/class/gp/x/%63lass/satcat', '/basicspacedata/query', 'https://evil.test/basicspacedata/query/x', '/basicspacedata/query/../../ajaxauth/logout', '//evil.test/basicspacedata/query/']) {
       expect((await relay(post({ ...good, query }))).status).toBe(403);
     }
     expect(calls).toHaveLength(0);

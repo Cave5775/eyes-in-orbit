@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createNodeServer } from '../src/node';
-import { allowPostForTests } from './post-entry';
 import { resolveStatic } from '../src/static';
 
 let base: string;
@@ -23,7 +22,6 @@ beforeAll(async () => {
   writeFileSync(join(base, 'outside.txt'), 'outside');
   server = createNodeServer({
     webDist: root,
-    cache: false, // these tests are about the host and the adapter, not the cache
     fetch: async () => {
       upstreamCalls++;
       return new Response('{}', { headers: { 'content-type': 'application/json' } });
@@ -49,14 +47,12 @@ function raw(request: string): Promise<string> {
   });
 }
 
-allowPostForTests();
-
 describe('node host robustness', () => {
   it('survives malformed Host headers and keeps serving', async () => {
     const url = encodeURIComponent('https://ssd.jpl.nasa.gov/api/horizons.api');
     for (const host of ['a b', 'x:99999', '[', 'a/b', '']) {
       const out = await raw(`GET /relay?url=${url} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
-      expect(out, host).toMatch(/^HTTP\/1\.1 (200|400|500)/);
+      expect(out, host).toMatch(/^HTTP\/1\.1 (400|403|500)/);
     }
     const ok = await fetch(`http://127.0.0.1:${port}/`);
     expect(ok.status).toBe(200);
@@ -78,8 +74,9 @@ describe('node host robustness', () => {
         c.enqueue(chunk);
       },
     });
-    const r = await fetch(`http://127.0.0.1:${port}/relay?url=${encodeURIComponent('https://mast.stsci.edu/api/v0/invoke')}`, {
+    const r = await fetch(`http://127.0.0.1:${port}/relay/spacetrack`, {
       method: 'POST',
+      headers: { 'content-type': 'application/json' },
       body: stream,
       duplex: 'half',
     } as RequestInit);

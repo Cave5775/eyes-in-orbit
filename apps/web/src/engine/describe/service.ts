@@ -1,5 +1,5 @@
 import { composeFallback, type ConnectorHealth, type Description, type DescribeSourceState, type EntityRecord } from '@eio/core';
-import { isBackedOff, readBackoff, recordFailure, clearBackoff } from '../backoff';
+import { RELAY_LIMIT_NOTE, isBackedOff, isRelayWait, readBackoff, recordFailure, clearBackoff } from '../backoff';
 import type { EngineConfig } from '../config';
 import type { CredentialSource } from '../credentials';
 import type { Http } from '../http';
@@ -226,6 +226,7 @@ export class DescribeService {
     const h = hub.healthOf(feed);
     const gate = await readBackoff(store, `describe:${feed}`);
     if (isBackedOff(gate, this.now())) {
+      if (gate.message === RELAY_LIMIT_NOTE) return { state: 'limited', limitedUntil: gate.notBefore };
       const until = new Date(gate.notBefore).toISOString().slice(11, 16);
       this.fail(h, `${gate.message} (waiting until ${until}Z)`);
       return { state: 'error' };
@@ -238,7 +239,9 @@ export class DescribeService {
     } catch (err) {
       // refused by the limiter: the source was not asked and did not fail, so no gate and no failure count
       if (err instanceof LimitedError) return { state: 'limited', limitedUntil: err.retryAt };
-      await recordFailure(store, `describe:${feed}`, err, this.now());
+      const next = await recordFailure(store, `describe:${feed}`, err, this.now());
+      // the relay's own limit: the source was not asked either
+      if (isRelayWait((err as Error).message)) return { state: 'limited', limitedUntil: next.notBefore };
       this.fail(h, (err as Error).message);
       return { state: 'error' };
     }

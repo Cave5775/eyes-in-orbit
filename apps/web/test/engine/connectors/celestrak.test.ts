@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { launchIdFromCospar } from '@eio/core';
 import { backoffKey, readBackoff } from '../../../src/engine/backoff';
-import { AMATEUR_GROUP, DEBRIS_GROUPS, NAV_GROUPS, OPAQUE_GATE_MS, celestrakUrl, createCelestrak, isOpaqueFailure, labelOf, normalizeCelestrak, parseOmmJson, satKind } from '../../../src/engine/connectors/celestrak';
+import { AMATEUR_GROUP, DEBRIS_GROUPS, FETCH_ORDER, NAV_GROUPS, OPAQUE_GATE_MS, celestrakUrl, createCelestrak, isOpaqueFailure, labelOf, normalizeCelestrak, parseOmmJson, satKind } from '../../../src/engine/connectors/celestrak';
 import { createRelay } from '../../../../relay/src/handler';
 import { Http } from '../../../src/engine/http';
 import { Limiter, limitKey } from '../../../src/engine/net/limiter';
@@ -298,11 +298,14 @@ describe('celestrak connector run', () => {
     expect(await again.store.get('celestrak:gps-ops')).toBeUndefined();
   });
 
-  it('asks again after a minute when the relay is still downloading', async () => {
+  it('a group the server has not collected yet waits as long as the relay says, without counting a failure', async () => {
     const ctx = fakeCtx();
-    ctx.cachedFetch = (async () => { throw new Error('HTTP 503 for https://celestrak.org/x [retry-after=30]: {"error":"upstream is slow, try again"}'); }) as never;
-    await expect(fast.run!(ctx as never)).rejects.toThrow();
-    expect((await readBackoff(ctx.store, 'celestrak:active'))!.notBefore - Date.now()).toBeLessThanOrEqual(60_000);
+    ctx.cachedFetch = (async () => { throw new Error('HTTP 409 for https://celestrak.org/x [retry-after=90]: {"error":"not collected yet"}'); }) as never;
+    await expect(fast.run!(ctx as never)).rejects.toThrow(/active: the server has no copy yet/);
+    const gate = (await readBackoff(ctx.store, 'celestrak:active'))!;
+    expect(gate.failures).toBe(0);
+    expect(gate.notBefore - Date.now()).toBeGreaterThan(80_000);
+    expect(gate.notBefore - Date.now()).toBeLessThanOrEqual(90_000);
   });
 
   it('clears the gate once a download works again', async () => {
@@ -465,7 +468,7 @@ describe('celestrak upstream routing', () => {
     }
   };
 
-  it('goes through the relay (its hourly cache) by default', async () => {
+  it('goes through the relay by default', async () => {
     const seen = await run(defaultUpstreams());
     expect(seen.map((s) => s.url)).toEqual([`/relay?url=${encodeURIComponent(celestrakUrl('stations'))}`]);
   });
@@ -477,24 +480,28 @@ describe('celestrak upstream routing', () => {
 });
 
 describe('celestrak through the real relay, limiter and http client', () => {
-  const OK = fixture('celestrak-active.json');
-  async function run(answer: (group: string) => Response, store = new MemoryKv()) {
-    const prev = setUpstreams({ celestrak: { kind: 'relay', base: 'http://app.test/relay' } });
+  const OK = new TextEncoder().encode(fixture('celestrak-active.json'));
+  /** one run in a browser with `store`; the relay's server holds `groups` */
+  async function run(groups: readonly string[], opts: { store?: MemoryKv; direct?: (group: string) => Response; relayDown?: number } = {}) {
+    const store = opts.store ?? new MemoryKv();
+    const prev = setUpstreams(opts.direct ? {} : { celestrak: { kind: 'relay', base: 'http://app.test/relay' } });
     try {
-      const asked: string[] = [];
       let t = Date.now();
       const now = () => t;
-      const sleep = async (ms: number) => void (t += ms);
-      const relay = createRelay({
-        now, sleep,
-        fetch: async (u) => {
-          const g = new URL(u).searchParams.get('GROUP')!;
-          asked.push(g);
-          return answer(g);
+      const limiter = new Limiter(store, { now, sleep: async (ms: number) => void (t += ms) });
+      const answer = { contentType: 'application/json', body: OK, storedAt: Date.now() - 3600_000 };
+      const has = (key: string) => groups.includes(key.replace('celestrak ', ''));
+      const reader = { read: (_s: string, key: string) => ({ nextAt: 0, leaseUntil: Infinity, ...(has(key) ? { storedAt: answer.storedAt, contentType: answer.contentType } : {}) }), load: (key: string) => (has(key) ? answer : undefined) };
+      const relay = createRelay({ store: reader, fetch: async () => { throw new Error('no upstream call'); } });
+      const asked: string[] = [];
+      const http = new Http(store, {
+        limiter,
+        fetch: async (u, i) => {
+          asked.push(new URL(decodeURIComponent(String(u))).href.match(/GROUP=([\w-]+)/)![1]);
+          if (opts.direct) return opts.direct(asked.at(-1)!);
+          return opts.relayDown ? new Response(`error code: ${opts.relayDown}`, { status: opts.relayDown }) : relay(new Request(String(u), { headers: i?.headers }));
         },
       });
-      const limiter = new Limiter(store, { now, sleep });
-      const http = new Http(store, { limiter, fetch: async (u, i) => relay(new Request(String(u), { headers: i?.headers })) });
       const soft: string[] = [];
       const ctx = { store, health: {}, log: () => {}, hub: { graph: { size: 0 }, upsert: () => 1 }, softFail: (m: string) => void soft.push(m), cachedFetch: http.cachedFetch.bind(http) };
       const error = await createCelestrak().run!(ctx as never).then(() => undefined, (e: Error) => e.message);
@@ -503,39 +510,45 @@ describe('celestrak through the real relay, limiter and http client', () => {
       setUpstreams(prev);
     }
   }
-  const repeat = (g: string) => new Response(`GP data has not updated since your last successful download of GROUP=${g}.`, { status: 403 });
 
-  it('one group refused as a repeat download does not stop the other three or block the source', async () => {
-    const r = await run((g) => (g === 'active' ? repeat(g) : new Response(OK)));
+  it('one group the server has not collected yet does not stop the other three or block the source', async () => {
+    const r = await run(FETCH_ORDER.filter((g) => g !== 'active'));
     expect(r.asked).toHaveLength(4);
     expect(r.block).toBeUndefined();
-    expect(r.soft).toEqual([expect.stringMatching(/^active: CelesTrak already sent this group/)]);
-    const gate = (await readBackoff(r.store, 'celestrak:active'))!;
-    expect(gate.notBefore - Date.now()).toBeLessThanOrEqual(3600_000);
+    expect(r.soft).toEqual([expect.stringMatching(/^active: the server has no copy yet/)]);
+    expect((await readBackoff(r.store, 'celestrak:active'))!.notBefore - Date.now()).toBeLessThanOrEqual(60_000);
     expect(await readBackoff(r.store, 'celestrak:cosmos-2251-debris')).toBeUndefined();
   });
 
-  it('every group refused as a repeat download is asked once and sets no 24 h stop', async () => {
-    const r = await run(repeat);
+  it('nothing collected yet: every group is asked once, no block', async () => {
+    const r = await run([]);
     expect(r.asked).toHaveLength(4);
     expect(r.block).toBeUndefined();
-    expect(r.error).toMatch(/already sent this group/);
+    expect(r.error).toMatch(/server has no copy yet/);
   });
 
-  it('an unreachable CelesTrak ends the run after one request with the short gate, not the 24 h stop', async () => {
-    const r = await run(() => { throw new TypeError('fetch failed'); });
+  it.each([502, 504])('a relay behind a proxy that answers %i with its own text ends the run after one request with the short gate, not the 24 h stop', async (status) => {
+    const r = await run([], { relayDown: status });
     expect(r.asked).toEqual(['active']);
     expect(r.block).toBeUndefined();
     expect((await readBackoff(r.store, 'celestrak:active'))!.notBefore - Date.now()).toBeLessThanOrEqual(30 * 60_000);
   });
 
-  it('a real 403 still blocks the source, and a block of the old rules is dropped once', async () => {
-    const r = await run(() => new Response('Your IP is blocked', { status: 403 }));
+  it('called directly, a 403 blocks the source and stays in force when the rules of the relay change', async () => {
+    const direct = () => new Response('Your IP is blocked', { status: 403 });
+    const r = await run([], { direct });
     expect(r.asked).toEqual(['active']);
     expect(r.block).toBeGreaterThan(Date.now() + 2.9 * 3600_000);
-    expect((await run(() => new Response(OK), r.store)).asked).toEqual([]); // still held
-    await r.store.put('celestrak-upstream', 'relay', 1e9); // as the version before stored it
-    expect((await run(() => new Response(OK), r.store)).asked).toHaveLength(4);
-    expect(await r.store.get(limitKey('celestrak'))).toBeDefined();
+    await r.store.put('celestrak-upstream', 'direct/3', 1e9);
+    expect((await run([], { direct, store: r.store })).asked).toEqual([]);
+  });
+
+  it('a block that an older relay caused is dropped once', async () => {
+    const store = new MemoryKv();
+    await new Limiter(store).block('celestrak', 20 * 3600_000, 'HTTP 403', 'rate');
+    expect((await run(FETCH_ORDER, { store })).asked).toEqual([]);
+    await store.put('celestrak-upstream', 'relay/3', 1e9);
+    expect((await run(FETCH_ORDER, { store })).asked).toHaveLength(4);
+    expect(await store.get(limitKey('celestrak'))).toBeDefined();
   });
 });

@@ -311,13 +311,14 @@ export class Limiter {
     if (rl !== undefined) raise(rl, 'X-Rate-Limit: no requests remaining');
     const b = lim.backoff;
     // with `backoff.statuses` only those statuses (and network errors) count as failures: a 404 is a working source
-    const backoffFailure = failed && (!b?.statuses || !!input.networkError || (status !== undefined && b.statuses.includes(status)));
+    const notRefusal = status !== undefined && !!lim.notRefusals?.includes(status);
+    const backoffFailure = failed && !notRefusal && (!b?.statuses || !!input.networkError || (status !== undefined && b.statuses.includes(status)));
     if (failed && !backoffFailure) s.consecutiveFailures = 0;
     if (failed) {
       if (backoffFailure) s.consecutiveFailures = (s.consecutiveFailures ?? 0) + 1;
       const stop = lim.failureStop;
       // only answers count (HTTP non-2xx); a flapping network is not the source refusing us
-      if (stop && !input.networkError && !(status !== undefined && lim.notRefusals?.includes(status))) {
+      if (stop && !input.networkError && !notRefusal) {
         const recent = [...(s.failures ?? []), now].filter((t) => now - t < stop.windowMs);
         s.failures = recent;
         if (recent.length >= stop.count) {

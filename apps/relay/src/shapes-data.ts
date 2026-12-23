@@ -1,7 +1,13 @@
-// The Horizons requests the app makes: [COMMAND, CENTER, STEP minutes, past ms, future ms], one row per distinct request shape. The relay accepts a cached
-// Horizons call only for one of these rows (shapes.ts). Copied from the engine's target tables (connectors/dsn-targets.ts and horizons-bodies.ts, which the relay must
+// The Horizons requests the app makes: [COMMAND, CENTER, STEP minutes, past ms, future ms], one row per distinct request shape. The relay collects
+// one table per row and answers only for these rows (shapes.ts, schedule.ts). Copied from the engine's target tables (connectors/dsn-targets.ts and horizons-bodies.ts, which the relay must
 // not import); apps/web/test/relay-shapes.test.ts rebuilds the list from those tables and fails when they differ, so a new target needs this file regenerated.
 export type HorizonsTargetRow = readonly [command: string, center: string, stepMin: number, pastMs: number, futureMs: number];
+
+/**
+ * The last UTC date a target's Horizons record covers, by COMMAND (the engine's `validUntil`): once the window of a request would run past the end of that
+ * day the target is not asked any more.
+ */
+export const HORIZONS_VALID_UNTIL: Readonly<Record<string, string>> = { '120065803': '2027-06-30' };
 
 export const HORIZONS_TARGETS: readonly HorizonsTargetRow[] = [
   ["-121","500@399",30,259200000,604800000],

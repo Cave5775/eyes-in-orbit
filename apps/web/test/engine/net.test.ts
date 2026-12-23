@@ -269,7 +269,7 @@ describe('CelesTrak stop counts HTTP answers only', () => {
     }
     expect((await limiter.state('celestrak')).blockedUntil).toBeUndefined();
     expect(await limiter.tryAcquire('celestrak', 'poll')).toEqual({ ok: true });
-    // the relay's own reports (repeat download, upstream unreachable or timed out) are not CelesTrak refusing us
+    // the relay's own reports (no copy yet, unreachable or timed out) are not CelesTrak refusing us
     for (const status of [409, 502, 504]) await limiter.report('celestrak', { status });
     expect((await limiter.state('celestrak')).blockedUntil).toBeUndefined();
     for (let i = 0; i < 3; i++) await limiter.report('celestrak', { status: 500 });

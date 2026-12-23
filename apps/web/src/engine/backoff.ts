@@ -21,17 +21,30 @@ const TRANSIENT_BASE_MS = 30 * 60_000;
 export const MAX_BACKOFF_MS = 12 * 3600_000;
 
 /**
- * The host is not reachable at all: TCP connect timeout or reset (error cause codes, kept in the message by `http.ts`; browsers only ever say "Failed to fetch", so there it is the relay's `502 upstream unreachable` that matches).
+ * The host is not reachable at all: TCP connect timeout or reset (error cause codes, kept in the message by `http.ts`; browsers only ever say "Failed to fetch"), or something between it and us says so with HTTP 502 / 504 (by status alone: a proxy may replace the body).
  * From the app this looks the same as an IP-level block or a server outage. A run stops after the first one (no point
  * trying ten more groups), but the retry schedule stays short because an outage usually ends on its own.
  */
-export const isConnectError = (message: string): boolean => /\b(UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT)\b|\bHTTP 502\b.*upstream unreachable/.test(message);
+export const isConnectError = (message: string): boolean => /\b(UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT)\b|\bHTTP 50[24]\b/.test(message);
 
 /**
  * HTTP 403/429 means the source is rate-limiting this IP, and an unreachable host (connect timeout or reset) is
  * treated the same; anything else (total-request timeout, 5xx, bad JSON) is probably transient.
  */
 export const isBlockError = (message: string): boolean => /\bHTTP (403|429)\b/.test(message) || isConnectError(message);
+
+/**
+ * The relay's 409, its own word and never the source's: its server has not collected this answer yet (it fills its store on its own schedule and no request
+ * changes that), or its limit for a source reached with the user's own account is used up. Nothing refused us and nothing is broken: ask again when the
+ * relay says, without counting a failure.
+ */
+export const isRelayWait = (message: string): boolean => /\bHTTP 409\b/.test(message);
+export const NOT_COLLECTED_NOTE = 'the server has no copy yet';
+export const RELAY_LIMIT_NOTE = 'the server allows no more requests to this source for now';
+const relayWaitNote = (message: string): string => (/relay limit/.test(message) ? RELAY_LIMIT_NOTE : NOT_COLLECTED_NOTE);
+const NOT_COLLECTED_MS = 10 * 60_000;
+/** How long to wait after `isRelayWait`. */
+export const relayWaitMs = (message: string, now = Date.now()): number => Math.min(retryAfterMs(message, now) || NOT_COLLECTED_MS, MAX_RETRY_AFTER_MS);
 
 /** The longest `Retry-After` that is honoured beyond the normal cap (24 h). */
 export const MAX_RETRY_AFTER_MS = 24 * 3600_000;
@@ -97,6 +110,13 @@ export function recordFailure(store: KvStore, source: string, err: unknown, now 
 async function countFailure(store: KvStore, source: string, err: unknown, now: number): Promise<Backoff> {
   const message = err instanceof Error ? err.message : String(err);
   const before = await readBackoff(store, source);
+  if (isRelayWait(message)) {
+    const wait = relayWaitMs(message, now);
+    const gate: Backoff = { failures: before?.failures ?? 0, notBefore: now + wait, message: relayWaitNote(message) };
+    await putGate(store, source, gate, MAX_BACKOFF_MS * 2, now);
+    recordBackoff({ source, host: /https?:\/\/([^/\s:\]]+(?::\d+)?)/.exec(message)?.[1], origin: 'gate', waitMs: wait, until: gate.notBefore, reason: gate.message!, trigger: { status: 409 } }, now);
+    return gate;
+  }
   const failures = (before?.failures ?? 0) + 1;
   // never retry sooner than the source asked for (`Retry-After`), nor sooner than our own schedule
   // a dead host (connect error) may be an outage that ends within the hour, so it keeps the short schedule; only 403/429 wait hours

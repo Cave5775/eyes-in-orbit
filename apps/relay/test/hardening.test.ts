@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createRelay as createCachingRelay, matchAllowed, type FetchLike, type RelayOptions } from '../src/handler';
+import { createRelay as createFullRelay, matchAllowed, type FetchLike, type RelayOptions } from '../src/handler';
 
-// these tests are about the pass-through plumbing (headers, limits, redirects, CORS): the cache is off there; cache.test.ts covers the cache
-import { allowPostForTests } from './post-entry';
-
-allowPostForTests();
-const createRelay = (o: RelayOptions) => createCachingRelay({ cache: false, ...o });
+// these tests are about the plumbing (headers, sizes, redirects, CORS), so they use the pass-through (ESA DISCOS); shared.test.ts covers the shared sources
+const createRelay = (o: Omit<RelayOptions, 'store'>) => createFullRelay({ store: null, ...o });
 
 interface Call {
   url: string;
@@ -25,8 +22,10 @@ function fake(script: Array<(c: Call) => Response | Promise<Response>>) {
   return { f, calls };
 }
 
-const HORIZONS = 'https://ssd.jpl.nasa.gov/api/horizons.api?format=json';
-const relayUrl = (u: string) => `http://app.test/relay?url=${encodeURIComponent(u)}`;
+const relayUrl = (u: string, base = 'http://app.test/relay') => `${base}?url=${encodeURIComponent(u)}`;
+const DISCOS = 'https://discosweb.esoc.esa.int/api/objects?filter=x';
+/** a request with the user's token, as the engine sends it */
+const discos = (init: RequestInit = {}, base?: string) => new Request(relayUrl(DISCOS, base), { ...init, headers: { authorization: 'Bearer tok', ...(init.headers as Record<string, string>) } });
 const ok = (b = '{}') => new Response(b, { status: 200, headers: { 'content-type': 'application/json' } });
 const abortable = (init?: RequestInit) =>
   new Promise<Response>((_r, rej) => init?.signal?.addEventListener('abort', () => rej(Object.assign(new Error('x'), { name: 'AbortError' }))));
@@ -51,7 +50,7 @@ describe('path hardening', () => {
   it('needs a segment boundary after the prefix', () => {
     expect(matchAllowed('https://ssd.jpl.nasa.gov/api/horizons.apiX', 'GET')).toBeNull();
     expect(matchAllowed('https://celestrak.org/NORAD/elements/gp.phpx', 'GET')).toBeNull();
-    expect(matchAllowed('https://mast.stsci.edu/api/v0/invokeX', 'POST')).toBeNull();
+    expect(matchAllowed('https://mast.stsci.edu/api/v0/invokeX', 'GET')).toBeNull();
     expect(matchAllowed('https://discosweb.esoc.esa.int/apix', 'GET')).toBeNull();
     expect(matchAllowed('https://ssd.jpl.nasa.gov/api/horizons.api', 'GET')).not.toBeNull();
     expect(matchAllowed('https://ssd.jpl.nasa.gov/api/horizons.api/', 'GET')).not.toBeNull();
@@ -67,8 +66,8 @@ describe('path hardening', () => {
 
   it('fetches the parsed URL, not the raw string', async () => {
     const { f, calls } = fake([() => ok()]);
-    await createRelay({ fetch: f })(new Request(relayUrl('https://SSD.JPL.NASA.GOV:443/api/horizons.api?a=b')));
-    expect(calls[0].url).toBe('https://ssd.jpl.nasa.gov/api/horizons.api?a=b');
+    await createRelay({ fetch: f })(new Request(relayUrl('https://DISCOSWEB.ESOC.ESA.INT:443/api/objects?a=b'), { headers: { authorization: 'Bearer tok' } }));
+    expect(calls[0].url).toBe('https://discosweb.esoc.esa.int/api/objects?a=b');
   });
 
   it('applies the same checks to the Space-Track query path', async () => {
@@ -88,7 +87,7 @@ describe('response safety', () => {
   it('sets nosniff and a locked-down CSP on every answer, errors included', async () => {
     const { f } = fake([() => ok()]);
     const relay = createRelay({ fetch: f });
-    for (const r of [await relay(new Request(relayUrl(HORIZONS))), await relay(new Request(relayUrl('https://evil.test/'))), await relay(new Request('http://app.test/relay/nope'))]) {
+    for (const r of [await relay(discos()), await relay(new Request(relayUrl('https://evil.test/'))), await relay(new Request('http://app.test/relay/nope'))]) {
       expect(r.headers.get('x-content-type-options')).toBe('nosniff');
       expect(r.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
     }
@@ -97,11 +96,11 @@ describe('response safety', () => {
   it('rewrites scriptable content types to text/plain and keeps JSON', async () => {
     for (const t of ['text/html; charset=utf-8', 'application/xhtml+xml', 'image/svg+xml', 'text/xml', 'application/xml']) {
       const { f } = fake([() => new Response('<script>1</script>', { headers: { 'content-type': t } })]);
-      const res = await createRelay({ fetch: f })(new Request(relayUrl(HORIZONS)));
+      const res = await createRelay({ fetch: f })(discos());
       expect(res.headers.get('content-type'), t).toBe('text/plain; charset=utf-8');
     }
     const { f } = fake([() => new Response('{}', { headers: { 'content-type': 'application/json;charset=UTF-8' } })]);
-    expect((await createRelay({ fetch: f })(new Request(relayUrl(HORIZONS)))).headers.get('content-type')).toBe('application/json;charset=UTF-8');
+    expect((await createRelay({ fetch: f })(discos())).headers.get('content-type')).toBe('application/json;charset=UTF-8');
   });
 
   it('rewrites the content type of a Space-Track answer too', async () => {
@@ -111,7 +110,7 @@ describe('response safety', () => {
       () => ok(''),
     ]);
     const res = await createRelay({ fetch: f })(
-      new Request('http://app.test/relay/spacetrack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: 'a', password: 'b', query: '/basicspacedata/query/x' }) }),
+      new Request('http://app.test/relay/spacetrack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identity: 'a', password: 'b', query: '/basicspacedata/query/class/gp/x' }) }),
     );
     expect(res.headers.get('content-type')).toBe('text/plain; charset=utf-8');
   });
@@ -119,8 +118,8 @@ describe('response safety', () => {
   it('does not forward an Accept that asks for HTML', async () => {
     const { f, calls } = fake([() => ok(), () => ok()]);
     const relay = createRelay({ fetch: f });
-    await relay(new Request(relayUrl(HORIZONS), { headers: { accept: 'text/html,application/xhtml+xml' } }));
-    await relay(new Request(relayUrl(HORIZONS)));
+    await relay(discos({ headers: { accept: 'text/html,application/xhtml+xml' } }));
+    await relay(discos());
     expect(calls[0].headers.get('accept')).not.toMatch(/html/);
     expect(calls[1].headers.get('accept')).not.toMatch(/html/);
   });
@@ -131,7 +130,7 @@ describe('disconnect, Vary, preflight and redirects with a body', () => {
     let aborted = false;
     const f: FetchLike = (_u, init) => abortable(init).catch((e) => ((aborted = true), Promise.reject(e)));
     const ctl = new AbortController();
-    const p = createRelay({ fetch: f })(new Request(relayUrl(HORIZONS), { signal: ctl.signal }));
+    const p = createRelay({ fetch: f })(discos({ signal: ctl.signal }));
     setTimeout(() => ctl.abort(), 10);
     await p;
     expect(aborted).toBe(true);
@@ -140,8 +139,8 @@ describe('disconnect, Vary, preflight and redirects with a body', () => {
   it('always sets Vary: Origin in list mode', async () => {
     const { f } = fake([() => ok()]);
     const relay = createRelay({ fetch: f, allowedOrigins: ['http://a.test'] });
-    expect((await relay(new Request(relayUrl(HORIZONS)))).headers.get('vary')).toBe('Origin');
-    expect((await relay(new Request(relayUrl(HORIZONS), { headers: { origin: 'http://b.test' } }))).headers.get('vary')).toBe('Origin');
+    expect((await relay(discos())).headers.get('vary')).toBe('Origin');
+    expect((await relay(discos({ headers: { origin: 'http://b.test' } }))).headers.get('vary')).toBe('Origin');
   });
 
   it('gives no CORS permission in a preflight from a disallowed origin', async () => {
@@ -155,23 +154,12 @@ describe('disconnect, Vary, preflight and redirects with a body', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('replays a POST body on 307/308 and re-checks the target', async () => {
-    for (const status of [307, 308]) {
-      const { f, calls } = fake([() => new Response(null, { status, headers: { location: 'https://mast.stsci.edu/api/v0/invoke?r=2' } }), () => ok()]);
-      await createRelay({ fetch: f })(new Request(relayUrl('https://mast.stsci.edu/api/v0/invoke'), { method: 'POST', body: 'a=b', headers: { 'content-type': 'text/plain' } }));
-      expect(calls[1].method).toBe('POST');
-      expect(calls[1].body).toBe('a=b');
-      const bad = fake([() => new Response(null, { status, headers: { location: 'https://evil.test/x' } }), () => ok()]);
-      const res = await createRelay({ fetch: bad.f })(new Request(relayUrl('https://mast.stsci.edu/api/v0/invoke'), { method: 'POST', body: 'a=b' }));
-      expect(res.status).toBe(403);
-      expect(bad.calls).toHaveLength(1);
-    }
-  });
 });
 
 describe('space-track caller checks, login outcome and edge cases', () => {
-  const body = JSON.stringify({ identity: 'a', password: 'b', query: '/basicspacedata/query/x' });
-  const mk = (headers: Record<string, string>) => new Request('http://app.test/relay/spacetrack', { method: 'POST', headers, body });
+  const body = JSON.stringify({ identity: 'a', password: 'b', query: '/basicspacedata/query/class/gp/x' });
+  let n = 0; // another account each time: guards.test.ts covers the limits of one
+  const mk = (headers: Record<string, string>) => new Request('http://app.test/relay/spacetrack', { method: 'POST', headers, body: body.replace('"a"', `"a${n++}"`) });
   const json = { 'content-type': 'application/json' };
   const login = () => new Response('""', { status: 200, headers: { 'set-cookie': 'c=1' } });
 

@@ -7,25 +7,26 @@ import { isFresh, type KvStore } from './store';
 
 export { HttpError, LimitedError };
 
-/** An `Age` above this is not believed (the relay keeps an answer at most 24 h), so a broken header cannot make fresh data look ancient. */
-const MAX_AGE_MS = 25 * 3_600_000;
-/** An answer older than its own TTL is not asked for again sooner than this (the relay's copy changes at most hourly). */
+/** An `Age` above this is not believed, so a broken header cannot make fresh data look ancient. The relay serves old copies as long as they are useful, so days or weeks are real. */
+const MAX_AGE_MS = 366 * 86_400_000;
+/** An answer older than its own TTL is not asked for again sooner than this (the relay's copies are hours to days apart). */
 const MIN_RECHECK_MS = 5 * 60_000;
 const MAX_RECHECK_MS = 2 * 3_600_000;
 
 /**
- * When the data of a response really is from and how long to keep it. An answer from the relay's cache carries `Age` (seconds since the
- * source answered) and `Cache-Control: max-age` (how long that copy stays current): `fetchedAt` is then the time of the data, not of the
+ * When the data of a response really is from and how long to keep it. An answer from the relay's store carries `Age` (seconds since the
+ * source answered) and `Cache-Control: max-age` (counted from the same moment, so max-age minus Age is how long that copy stays current): `fetchedAt` is then the time of the data, not of the
  * download, so health and "fetched at" displays are honest. The row's TTL is lengthened so it does not expire before the relay's copy can
- * have changed (a 14 min TTL on a 50 min old answer would otherwise be stale on arrival and asked for again at every poll).
+ * have changed (a 14 min TTL on a 50 min old answer would otherwise be stale on arrival and asked for again at every poll). `ttlFromArrival` counts the TTL from the
+ * download instead: for data that is as good after a week as on the first day.
  */
-export function dataTime(headers: Headers, arrivedAt: number, ttlMs: number): { fetchedAt: number; ttlMs: number } {
+export function dataTime(headers: Headers, arrivedAt: number, ttlMs: number, ttlFromArrival = false): { fetchedAt: number; ttlMs: number } {
   const age = Number(headers.get('age'));
   if (!headers.has('age') || !Number.isFinite(age) || age <= 0) return { fetchedAt: arrivedAt, ttlMs };
   const ageMs = Math.min(age * 1000, MAX_AGE_MS);
   const maxAge = Number(/(?:^|[ ,])max-age=(\d+)/i.exec(headers.get('cache-control') ?? '')?.[1]);
-  const recheck = Math.min(MAX_RECHECK_MS, Math.max(MIN_RECHECK_MS, Number.isFinite(maxAge) ? maxAge * 1000 : 0));
-  return { fetchedAt: arrivedAt - ageMs, ttlMs: Math.max(ttlMs, ageMs + recheck) };
+  const recheck = Math.min(MAX_RECHECK_MS, Math.max(MIN_RECHECK_MS, Number.isFinite(maxAge) ? (maxAge - age) * 1000 : 0));
+  return { fetchedAt: arrivedAt - ageMs, ttlMs: Math.max(ttlFromArrival ? ageMs + ttlMs : ttlMs, ageMs + recheck) };
 }
 
 /** How a request is limited: the source key (default: from the URL's host) and the mode (`poll` default). */
@@ -38,6 +39,8 @@ export interface RequestOptions {
   cacheOnly?: boolean;
   /** cut the request after this long (default the instance's `timeoutMs`), for a large download */
   timeoutMs?: number;
+  /** keep the answer for its whole TTL however old the relay's copy already is (`dataTime`) */
+  ttlFromArrival?: boolean;
 }
 
 export interface Cached<T> {
@@ -157,7 +160,7 @@ export class Http {
       }
       if (!res.ok) throw httpError(res, url, body);
       const value = parse(body);
-      const { fetchedAt, ttlMs: rowTtl } = dataTime(res.headers, this.clock.now(), ttlMs);
+      const { fetchedAt, ttlMs: rowTtl } = dataTime(res.headers, this.clock.now(), ttlMs, ro?.ttlFromArrival);
       const storageError = await this.persist(key, value, rowTtl, fetchedAt);
       return { value, fromCache: false, stale: false, fetchedAt, ...(storageError ? { storageError } : {}) };
     } catch (err) {

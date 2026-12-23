@@ -214,7 +214,7 @@ describe('Http.cachedFetch when the cache cannot be written', () => {
   });
 });
 
-describe('Http.cachedFetch with an answer from the relay cache (Age header)', () => {
+describe('Http.cachedFetch with an answer from the relay\'s store (Age header)', () => {
   const T = Date.parse('2026-11-01T10:00:00Z');
   const aged = (age: string, cc?: string) => new Response('"v"', { status: 200, headers: { age, ...(cc ? { 'cache-control': cc } : {}) } });
   const make = () => {
@@ -226,7 +226,7 @@ describe('Http.cachedFetch with an answer from the relay cache (Age header)', ()
 
   it('stores the time of the data (now minus Age) so "fetched at" is honest, and keeps the row until the relay copy can have changed', async () => {
     const { http, fetchMock, store } = make();
-    fetchMock.mockResolvedValue(aged('3000', 'public, max-age=600')); // 50 min old, current for 10 more minutes
+    fetchMock.mockResolvedValue(aged('3000', 'public, max-age=3600')); // 50 min old, current for 10 more minutes
     const res = await http.cachedFetch('k', 'https://x.test/a', 14 * 60_000, (t) => JSON.parse(t));
     expect(res.fetchedAt).toBe(T - 3_000_000);
     const row = (await store.get('k'))!;
@@ -236,7 +236,7 @@ describe('Http.cachedFetch with an answer from the relay cache (Age header)', ()
     expect(isFresh(row, T + 601_000)).toBe(false);
   });
 
-  it('never shortens the TTL, and ignores no, zero, negative and absurd Age values (clamped to 25 h)', async () => {
+  it('never shortens the TTL, and ignores no, zero, negative and absurd Age values (clamped to a year)', async () => {
     const { http, fetchMock, store } = make();
     fetchMock.mockResolvedValueOnce(aged('10', 'public, max-age=3590'));
     await http.cachedFetch('a', 'https://x.test/a', 3_600_000, (t) => JSON.parse(t));
@@ -246,10 +246,22 @@ describe('Http.cachedFetch with an answer from the relay cache (Age header)', ()
       const r = await http.cachedFetch(`b${i}`, 'https://x.test/a', 1000, (t) => JSON.parse(t));
       expect(r.fetchedAt, age).toBe(T);
     }
-    fetchMock.mockResolvedValueOnce(aged('99999999'));
+    fetchMock.mockResolvedValueOnce(aged('9999999999'));
     const r = await http.cachedFetch('c', 'https://x.test/a', 1000, (t) => JSON.parse(t));
-    expect(r.fetchedAt).toBe(T - 25 * 3_600_000);
+    expect(r.fetchedAt).toBe(T - 366 * 86_400_000);
     expect((await store.get('c'))!.fetchedAt + (await store.get('c'))!.ttlMs).toBeGreaterThan(T); // still not a request loop
+  });
+
+  it('a copy that is a week old is believed, and with `ttlFromArrival` it is not asked for again before its TTL', async () => {
+    const { http, fetchMock, store } = make();
+    fetchMock.mockImplementation(async () => aged(String(7 * 86_400), `public, max-age=${7 * 86_400 + 3600}`));
+    const until = async (key: string, ttlFromArrival: boolean) => {
+      expect((await http.cachedFetch(key, 'https://x.test/a', 86_400_000, (t) => JSON.parse(t), undefined, { ttlFromArrival })).fetchedAt).toBe(T - 7 * 86_400_000);
+      const row = (await store.get(key))!;
+      return row.fetchedAt + row.ttlMs - T;
+    };
+    expect(await until('a', false)).toBe(3_600_000);
+    expect(await until('b', true)).toBe(86_400_000);
   });
 
   it('a response without Age is stored as before', async () => {
