@@ -192,7 +192,7 @@ describe('relay cache: single flight and the total bound', () => {
   });
 
   it('keeps part of the budget for refreshing URLs already in the cache: new URLs cannot starve them', async () => {
-    const cache = createMemoryCache();
+    const cache = createMemoryCache({ now: () => T0 });
     const keys: string[] = [];
     for (let shift = -1; shift <= 1; shift++) for (let i = 0; i < HORIZONS_TARGETS.length; i++) keys.push(hz(i, shift));
     // earlier, one request was answered and kept
@@ -213,7 +213,7 @@ describe('relay cache: single flight and the total bound', () => {
   });
 
   it('serves the stale copy when the budget is used up and the entry has expired', async () => {
-    const cache = createMemoryCache();
+    const cache = createMemoryCache({ now: () => T0 });
     const first = setup(hzOk, { cache });
     await first.relay(get(hz(0)));
     // two hours later the upstream refuses (the source backs off): the expired entry stands in
@@ -320,6 +320,27 @@ describe('relay cache: upstream trouble', () => {
     clock.t += 7200_000 + 1;
     await relay(get(CT));
     expect(calls).toHaveLength(2);
+  });
+
+  it('a CelesTrak repeat-download 403 holds back only that group (409), a real 403 the whole source', async () => {
+    const repeat = (g: string) => new Response(`GP data has not updated since your last successful download of GROUP=${g}.`, { status: 403 });
+    let refuse = true;
+    const { relay, calls, clock } = setup((url) => (refuse && url.includes('GROUP=stations') ? repeat('stations') : json('[{"OBJECT_NAME":"X"}]')));
+    const first = await relay(get(CT));
+    expect(first.status).toBe(409);
+    expect(first.headers.get('retry-after')).toBe('3600');
+    expect((await relay(get(group('starlink')))).status).toBe(200);
+    expect((await relay(get(CT))).status).toBe(409); // held: no second upstream call
+    expect(calls).toHaveLength(2);
+    refuse = false;
+    clock.t += HOUR + 1;
+    expect((await relay(get(CT))).status).toBe(200);
+    refuse = true;
+    clock.t += 2 * HOUR + 1;
+    expect((await relay(get(CT))).status).toBe(200); // the stale copy
+    const blocked = setup(() => new Response('Your IP is blocked', { status: 403 }));
+    expect((await blocked.relay(get(CT))).status).toBe(403);
+    expect((await blocked.relay(get(group('starlink')))).status).toBe(503);
   });
 
   it('uses the source floor when Retry-After is shorter, and does not back off other sources', async () => {

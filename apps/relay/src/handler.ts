@@ -73,6 +73,11 @@ export interface CachePolicy extends SourceLimits {
   shape: Shape;
   /** the 200 answers some upstreams send for an overload or a bad request must not be kept for an hour */
   valid: (body: Uint8Array) => boolean;
+  /**
+   * An upstream refusal that is about this one request only ("you already have this data"), not about the caller: the key is left alone for
+   * `backoffFloorMs`, the source is not, and a caller without a stale copy gets 409 (never the 403 of a real block).
+   */
+  repeat?: (status: number, body: Uint8Array) => boolean;
 }
 
 interface AllowEntry {
@@ -122,6 +127,10 @@ const celestrakValid = (b: Uint8Array): boolean => {
   while (j > i && b[j - 1] <= 32) j--;
   return j - i > 2 && b[i] === 0x5b /* [ */ && b[j - 1] === 0x5d /* ] */ && Array.isArray(jsonOf(b));
 };
+// "GP data has not updated since your last successful download of GROUP=active." with HTTP 403: one download per group and update (every
+// 2 h) and IP address (https://celestrak.org/NORAD/documentation/gp-data-formats.php). It follows a relay restart (the cache is in memory)
+// or another program on the same network, and says nothing about the other groups
+const celestrakRepeat = (status: number, b: Uint8Array): boolean => status === 403 && /has not updated since your last/i.test(text(b));
 
 // maxBytes is the largest answer expected: a Horizons table is about 0.1-0.3 MB, a waypoint file 0.7 MB, a CelesTrak group up to about 8 MB (`active`).
 // The cache policy of every source, in the allow-list entries (one table). The upstream budgets count our calls for all visitors together.
@@ -140,7 +149,7 @@ const MAST: CachePolicy = {
 const CELESTRAK: CachePolicy = {
   // 2 h, not 1 h: CelesTrak answers 403 to a repeat download of a group before its data updates, about every 2 h
   // (https://celestrak.org/usage-policy.php), so a shorter lifetime would make the relay itself trigger the block. ~12 groups per 2 h; 30 an hour leaves headroom for new groups
-  source: 'celestrak', shape: celestrakShape, maxBytes: 16 * MB, ttlMs: 2 * HOUR_MS, keepMs: DAY_MS, budgetPerHour: 30, concurrency: 1, spacingMs: 2000, backoffFloorMs: HOUR_MS, valid: celestrakValid,
+  source: 'celestrak', shape: celestrakShape, maxBytes: 16 * MB, ttlMs: 2 * HOUR_MS, keepMs: DAY_MS, budgetPerHour: 30, concurrency: 1, spacingMs: 2000, backoffFloorMs: HOUR_MS, valid: celestrakValid, repeat: celestrakRepeat,
 };
 
 // Exact scheme + host (no port), path prefix. POST only where the upstream needs it.
@@ -424,6 +433,8 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
   const flights = new Map<string, Promise<Outcome>>();
   /** keys whose answer is too large to keep (until when): asking again would cost an upstream call every time */
   const tooLarge = new Map<string, number>();
+  /** keys the upstream refused as a repeat download (until when), see `CachePolicy.repeat` */
+  const repeats = new Map<string, number>();
 
   const retryAfterOf = (ms: number): string => String(Math.max(1, Math.ceil(ms / 1000)));
 
@@ -459,13 +470,15 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
     return new Response(head || NULL_BODY_STATUS.has(o.status) ? null : (o.body as ResponseBody), { status: o.status, headers });
   }
 
-  function refusal(status: 429 | 503, error: string, waitMs: number): Response {
+  function refusal(status: 409 | 429 | 503, error: string, waitMs: number): Response {
     const res = json(status, error);
     res.headers.set('retry-after', retryAfterOf(waitMs));
     return res;
   }
 
-  const errorOutcome = async (res: Response): Promise<Outcome> => ({ status: res.status, contentType: 'application/json', body: new Uint8Array(await res.arrayBuffer()), failed: true });
+  const repeatRefusal = (waitMs: number): Response => refusal(409, 'already downloaded, no newer data yet', waitMs);
+
+  const errorOutcome = async (res: Response): Promise<Outcome> => ({ status: res.status, contentType: 'application/json', retryAfter: res.headers.get('retry-after') ?? undefined, body: new Uint8Array(await res.arrayBuffer()), failed: true });
 
   /** The one upstream call for a key: runs under the source's concurrency and spacing, never aborted by a client, fills the cache. */
   async function upstreamOnce(
@@ -487,6 +500,10 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
         const out: Outcome = { status: up.status, contentType, body: data, failed: up.status !== 200 };
         const ra = retryAfterMs(up.headers.get('retry-after'));
         if (ra !== undefined) out.retryAfter = retryAfterOf(ra);
+        if (policy.repeat?.(up.status, data)) {
+          repeats.set(key, now() + policy.backoffFloorMs);
+          return errorOutcome(repeatRefusal(policy.backoffFloorMs));
+        }
         if (REFUSED_STATUS.has(up.status)) {
           const wait = Math.min(Math.max(policy.backoffFloorMs, ra ?? 0), MAX_BACKOFF_MS);
           governor.backOff(policy, wait);
@@ -536,6 +553,13 @@ export function createRelay(opts: RelayOptions): (req: Request) => Promise<Respo
     if (until !== undefined) {
       if (until > now()) return fallback(undefined, json(502, 'upstream response too large'));
       tooLarge.delete(key);
+    }
+
+    const heldUntil = repeats.get(key);
+    if (heldUntil !== undefined) {
+      const wait = heldUntil - now();
+      if (wait > 0 && wait <= policy.backoffFloorMs) return fallback(undefined, repeatRefusal(wait));
+      repeats.delete(key);
     }
 
     // a HEAD that finds no fresh GET answer is one cheap upstream call of its own (it fills nothing)
