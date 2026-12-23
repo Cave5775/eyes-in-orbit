@@ -148,7 +148,7 @@ const MAST: CachePolicy = {
 };
 const CELESTRAK: CachePolicy = {
   // 2 h, not 1 h: CelesTrak answers 403 to a repeat download of a group before its data updates, about every 2 h
-  // (https://celestrak.org/usage-policy.php), so a shorter lifetime would make the relay itself trigger the block. ~12 groups per 2 h; 30 an hour leaves headroom for new groups
+  // (https://celestrak.org/usage-policy.php), so a shorter lifetime would make the relay itself trigger the block. 4 groups per 2 h; 30 an hour leaves headroom for new groups
   source: 'celestrak', shape: celestrakShape, maxBytes: 16 * MB, ttlMs: 2 * HOUR_MS, keepMs: DAY_MS, budgetPerHour: 30, concurrency: 1, spacingMs: 2000, backoffFloorMs: HOUR_MS, valid: celestrakValid, repeat: celestrakRepeat,
 };
 
