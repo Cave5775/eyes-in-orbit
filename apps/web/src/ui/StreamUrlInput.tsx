@@ -5,7 +5,7 @@ import { pageOrigin } from '../lib/youtube';
 import { useStore } from '../state/store';
 
 /**
- * "Watch a livestream": paste a link, press Enter, and it plays in a pop-out window (ui/FloatingLayer.tsx). Works again
+ * "Watch a livestream": paste a link, press Enter, and it plays in a pop-out window (ui/Workspace.tsx). Works again
  * and again for several streams at once, up to MAX_FLOATS. A link that is not supported shows the reason and, when it is
  * a web page at all, an "Open in new tab" link instead.
  */

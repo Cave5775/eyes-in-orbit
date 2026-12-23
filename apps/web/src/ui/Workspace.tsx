@@ -1,13 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { ASPECT_H, ASPECT_W, FLOAT_HEAD_PX, resizeRect, shownRect, viewportNow, type FloatWindow } from '../lib/floating';
 import {
-  COMPACT_W, DOCK_SPEC, HEAD_H, PANELS, PANEL_IDS, RAIL_H, TIME_H, TOP_H, clampFree, clearOf, dockWindow, dropTarget, freeWindow, isStream, liftedSize, placeOf, removeWindow, setDockSize, setFolded, setShare,
-  solve, streamId, streamUrl, toFront, withoutStreams, type DockId, type DropTarget, type PanelId, type Rect, type SolveContext, type Split, type StreamId, type Viewport, type WinId, type Workspace as Ws,
+  COMPACT_W, DOCK_SPEC, HEAD_H, PANELS, PANEL_IDS, RAIL_H, TIME_H, TOP_H, clampFree, clearOf, dockWindow, dropTarget, freeWindow, isStream, keepsContent, liftedSize, placeOf, removeWindow, setDockSize, setFolded, setShare,
+  solve, streamId, streamUrl, toFront, topHeight, unfoldsOnDock, withoutStreams, type DockId, type DropTarget, type PanelId, type Rect, type SolveContext, type Split, type StreamId, type Viewport, type WinId, type Workspace as Ws,
 } from '../lib/workspace';
+import { usePanels } from '../state/panels';
 import { useStore } from '../state/store';
 import { openPanels, useWorkspace } from '../state/workspace';
 import { DetailPanel } from './DetailPanel';
 import { EntityBrowser } from './EntityBrowser';
+import { WindowShownContext } from './hooks';
 import { LaunchBoard } from './LaunchBoard';
 import { ObservatoryPanel } from './ObservatoryPanel';
 import { PanelHead, WindowContext, type WindowActions } from './PanelHead';
@@ -45,12 +47,15 @@ export function Workspace() {
   const floats = useStore((s) => s.floats);
   const selectedId = useStore((s) => s.selectedId);
   const selectionEmpty = useStore((s) => !s.selectedId || !s.entities.has(s.selectedId));
-  const [vp, setVp] = useState<Viewport>(viewportNow);
+  const headlines = useStore((s) => s.news.length > 0);
+  const ticker = usePanels((s) => s.visible.ticker) && headlines;
+  const [size, setSize] = useState<Viewport>(viewportNow);
+  const vp = useMemo<Viewport>(() => ({ ...size, top: topHeight(size.w, ticker) }), [size, ticker]);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [sizing, setSizing] = useState(false);
 
   useEffect(() => {
-    const onResize = () => setVp(viewportNow());
+    const onResize = () => setSize(viewportNow());
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -77,7 +82,7 @@ export function Workspace() {
     if (d) return { rect: d, dock: d.dock, folded: d.folded, z: 1 };
     if (compact && !isStream(id)) {
       if (id !== sheet || clear) return null;
-      const h = Math.round(Math.min(vp.h * 0.46, vp.h - TOP_H - TIME_H - RAIL_H - 120));
+      const h = Math.round(Math.min(vp.h * 0.46, vp.h - (vp.top ?? TOP_H) - TIME_H - RAIL_H - 120));
       return { rect: { x: 0, y: vp.h - TIME_H - RAIL_H - h, w: vp.w, h }, dock: 'bottom', folded: false, z: 1 };
     }
     const z = Z_FREE + ws.front.indexOf(id);
@@ -167,7 +172,7 @@ export function Workspace() {
       if (cancelled || !cur) return;
       const { target, rect } = cur;
       if (target) {
-        if (isStream(id) && from.folded) useStore.getState().toggleFloatMinimized(streamUrl(id));
+        if (unfoldsOnDock(id, from)) useStore.getState().toggleFloatMinimized(streamUrl(id as StreamId));
         update((w) => dockWindow(w, id, target.dock, target.before));
       } else settle(id, rect);
     });
@@ -181,7 +186,7 @@ export function Workspace() {
     setSizing(true);
     follow(e, 'gesture-size', (m) => {
       const dx = m.clientX - sx, dy = m.clientY - sy, v = now.current.vp;
-      if (isStream(id)) useStore.getState().setFloatRect(streamUrl(id), resizeRect(from, dx, dy, { w: v.w, h: v.h - TIME_H - TOP_H + FLOAT_HEAD_PX }));
+      if (isStream(id)) useStore.getState().setFloatRect(streamUrl(id), resizeRect(from, dx, dy, { w: v.w, h: v.h - TIME_H - (v.top ?? TOP_H) + FLOAT_HEAD_PX }));
       else settle(id, { x: from.x, y: from.y, w: Math.max(PANELS[id].min.w, Math.min(from.w + dx, v.w - from.x)), h: Math.max(PANELS[id].min.h, Math.min(from.h + dy, v.h - TIME_H - from.y)) });
     }, () => setSizing(false));
   };
@@ -215,7 +220,7 @@ export function Workspace() {
   const actions = (id: WinId, f: Frame, name: string): WindowActions => ({
     name, dock: f.dock, folded: f.folded, compact: compact && !isStream(id),
     moveTo: (dock) => {
-      if (isStream(id) && f.folded && f.dock === null) useStore.getState().toggleFloatMinimized(streamUrl(id));
+      if (unfoldsOnDock(id, f)) useStore.getState().toggleFloatMinimized(streamUrl(id as StreamId));
       update((w) => dockWindow(w, id, dock));
     },
     release: () => {
@@ -240,6 +245,7 @@ export function Workspace() {
     return (
       <Win
         key={id} id={id} name={name} frame={f} dragging={drag?.id === id} actions={f ? actions(id, f, name) : null}
+        keep={isStream(id) || keepsContent(stored, id, { compact, sheet, selectionEmpty })}
         onMove={(e) => startMove(id, e)} onSize={(e) => startSize(id, e)} onRaise={() => { if (f?.dock === null && !drag) raise(id); }}>
         {children}
       </Win>
@@ -274,23 +280,42 @@ const StreamWindow = memo(function StreamWindow({ url, title }: { url: string; t
 
 interface WinProps {
   id: WinId; name: string; frame: Frame | null; dragging: boolean; actions: WindowActions | null; children: ReactNode;
+  /** off the screen but not closed: the content stays mounted, hidden (lib/workspace.ts keepsContent) */
+  keep: boolean;
   onMove(e: PointerEvent): void; onSize(e: PointerEvent): void; onRaise(): void;
 }
 
-/** One window. A closed panel stays for the length of its exit; a folded one keeps its content mounted (a stream keeps playing) but out of reach. */
-function Win({ id, name, frame, dragging, actions, children, onMove, onSize, onRaise }: WinProps) {
+/**
+ * One window. Off the screen it stays for the length of its exit; then a closed one is unmounted, and one that is only put away
+ * or behind another stays hidden where it was in the document, out of reach (not seen, focused or read out). A folded one keeps
+ * its content mounted (a stream keeps playing) but out of reach too.
+ */
+function Win({ id, name, frame, dragging, actions, keep, children, onMove, onSize, onRaise }: WinProps) {
   const last = useRef<{ frame: Frame; actions: WindowActions } | null>(null);
   const [, redraw] = useState(0);
   if (frame && actions) last.current = { frame, actions };
+  /** the exit animation is over */
+  const [left, setLeft] = useState(false);
+  const there = !!frame;
   useEffect(() => {
-    if (frame || !last.current) return;
-    const t = setTimeout(() => { last.current = null; redraw((n) => n + 1); }, LEAVE_MS);
+    if (there) { setLeft(false); return; }
+    if (!last.current) return;
+    const t = setTimeout(() => {
+      if (!keep) last.current = null;
+      setLeft(true);
+      redraw((n) => n + 1);
+    }, LEAVE_MS);
     return () => clearTimeout(t);
-  }, [frame]);
+  }, [there, keep]);
   const body = useRef<HTMLDivElement>(null);
   const shown = last.current;
   const folded = !!shown?.frame.folded;
   useLayoutEffect(() => {
+    const win = body.current;
+    if (win) {
+      win.toggleAttribute('inert', !there);
+      if (!there && win.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    }
     const el = body.current?.querySelector<HTMLElement>('.panel');
     if (el) for (const c of el.children) if (!c.classList.contains('panel-head')) c.toggleAttribute('inert', folded);
   });
@@ -298,7 +323,7 @@ function Win({ id, name, frame, dragging, actions, children, onMove, onSize, onR
   const f = shown.frame;
   return (
     <div
-      ref={body} className={`win${dragging ? ' dragging' : ''}${frame ? '' : ' leaving'}${f.folded ? ' folded' : ''}`} data-win={id} data-dock={f.dock ?? 'free'}
+      ref={body} className={`win${dragging ? ' dragging' : ''}${frame ? '' : left ? ' leaving away' : ' leaving'}${f.folded ? ' folded' : ''}`} data-win={id} data-dock={f.dock ?? 'free'}
       role="region" aria-label={name} style={{ ...box(f.rect), zIndex: f.z }}
       onPointerDownCapture={onRaise}
       onPointerDown={(e) => {
@@ -310,7 +335,9 @@ function Win({ id, name, frame, dragging, actions, children, onMove, onSize, onR
         if (t.closest('.panel-head') && !t.closest(HEAD_CONTROLS)) shown.actions.fold(!f.folded);
       }}>
       <div className="win-in">
-        <WindowContext.Provider value={shown.actions}>{children}</WindowContext.Provider>
+        <WindowShownContext.Provider value={there}>
+          <WindowContext.Provider value={shown.actions}>{children}</WindowContext.Provider>
+        </WindowShownContext.Provider>
       </div>
       {f.dock === null && !f.folded && <div className="win-grip" onPointerDown={onSize} title="Drag to resize" />}
     </div>

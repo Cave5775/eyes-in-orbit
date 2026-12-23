@@ -8,7 +8,7 @@ export const PANEL_IDS: readonly PanelId[] = ['ticker', 'legend'];
 
 /** What the menu shows for each (label, one-line hint). */
 export const PANEL_INFO: Record<PanelId, { label: string; hint: string }> = {
-  ticker: { label: 'News ticker', hint: 'Scrolling spaceflight headlines in the top bar' },
+  ticker: { label: 'News ticker', hint: 'Scrolling spaceflight headlines at the top' },
   legend: { label: 'Colour legend', hint: 'Category colours, bottom left of the scene' },
 };
 

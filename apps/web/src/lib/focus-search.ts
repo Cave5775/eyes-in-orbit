@@ -51,6 +51,12 @@ export interface FocusContext {
   popoverOpen?: boolean;
 }
 
+/** The part of an element that says whether it can be seen and used. */
+export interface ShownLike { closest(selector: string): unknown; getClientRects(): { length: number } }
+
+/** Drawn, and not in something out of reach: a folded window's content, or a panel put away (still in the document, ui/Workspace.tsx). */
+export const onScreen = (el: ShownLike | null | undefined): boolean => !!el && !el.closest('[inert]') && el.getClientRects().length > 0;
+
 /** Whether this key press should focus the search field. */
 export function focusesSearch(e: EnterKeyLike, ctx: FocusContext): boolean {
   if (e.key !== 'Enter') return false;

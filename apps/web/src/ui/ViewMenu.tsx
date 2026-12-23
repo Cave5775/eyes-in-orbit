@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { PANELS, PANEL_IDS, placeOf, type PanelId } from '../lib/workspace';
+import { PANELS, PANEL_IDS, PHONE_W, placeOf, type PanelId } from '../lib/workspace';
 import { useMinorPlanetStatus } from '../state/minor-planet-status';
 import { PANEL_INFO, usePanels } from '../state/panels';
 import { useStore } from '../state/store';
 import { useView } from '../state/view';
 import { useWorkspace } from '../state/workspace';
-import { useDismiss } from './hooks';
+import { useDismiss, useMediaQuery } from './hooks';
 import type { IconId } from './menu-icons';
 import { Group, Tile, TipLine, useTips, type Tip } from './MenuTiles';
 import { MinorPlanetsControl } from './MinorPlanetsControl';
 
-interface Row extends Tip { icon: IconId; on: boolean; toggle(): void; short?: string; badge?: string }
+interface Row extends Tip { icon: IconId; on: boolean; toggle(): void; short?: string; badge?: string; disabled?: boolean }
 
 /**
  * Top bar "View" menu: the quick show / hide toggles, as tiles. "Scene" holds what is laid over the globe (the headline ticker
@@ -53,12 +53,17 @@ export function ViewPanel() {
   const setHighlight = useStore((s) => s.setHighlight);
   const stored = useMinorPlanetStatus((s) => s.status.state === 'ready' || !!s.status.count);
   const tips = useTips();
+  const phone = useMediaQuery(`(max-width: ${PHONE_W}px)`);
 
   const scene: Row[] = [
     { icon: 'labels', label: 'Labels', hint: 'Names of bodies, the selection and search matches', on: view.labels, toggle: view.toggleLabels },
     { icon: 'sunlight', label: 'Sunlight shading', short: 'Sunlight', hint: 'Off: light every body and model evenly, so the side away from the Sun shows its texture', on: view.sunShading, toggle: view.toggleSunShading },
     { icon: 'legend', label: PANEL_INFO.legend.label, short: 'Legend', hint: PANEL_INFO.legend.hint, on: visible.legend, toggle: () => togglePanel('legend') },
-    { icon: 'ticker', label: PANEL_INFO.ticker.label, hint: PANEL_INFO.ticker.hint, on: visible.ticker, toggle: () => togglePanel('ticker') },
+    {
+      icon: 'ticker', label: PANEL_INFO.ticker.label, on: visible.ticker, toggle: () => togglePanel('ticker'),
+      hint: phone ? `Not available on screens ${PHONE_W} px wide or narrower: there is no room for headlines` : PANEL_INFO.ticker.hint,
+      disabled: phone, badge: phone ? 'Wide only' : undefined,
+    },
   ];
   const drawn: Row[] = [
     { icon: 'drawAll', label: 'Draw everything', short: 'Draw all', hint: 'Off: only what is near the camera focus, the selection and search matches', on: view.scopeAll, toggle: view.toggleScope },

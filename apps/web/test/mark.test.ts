@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { AGAIN, FIRST, MARK, MARK_EYE_D, eyeAt, eyePath, lids, speedAt, type Pace } from '../src/lib/mark';
+import { AGAIN, FIRST, MARK, MARK_EYE_D, eyeAt, eyePath, lids, speedAt, swallowsSkipKey, type Pace } from '../src/lib/mark';
 
 /** every 5 ms of a run that became ready at `ready` */
 const run = (ready: number, p: Pace) => {
@@ -77,5 +77,15 @@ describe('the opening clock', () => {
   it('widens only after the Earth has been seen in the almond', () => {
     for (const p of run(0, FIRST)) if (p.widen > 0) expect([p.open, p.through]).toEqual([1, true]);
     expect(run(0, FIRST).at(-1)!.widen).toBe(1);
+  });
+});
+
+describe('the key that skips the opening', () => {
+  const key = (k: string, over: Partial<{ ctrlKey: boolean; altKey: boolean; metaKey: boolean }> = {}) => ({ key: k, ctrlKey: false, altKey: false, metaKey: false, ...over });
+  it('is kept from the app', () => {
+    for (const k of ['z', 'h', 'Escape', 'Enter', ' ', 'f']) expect(swallowsSkipKey(key(k)), k).toBe(true);
+  });
+  it('passes when it is the browser\'s', () => {
+    for (const e of [key('r', { ctrlKey: true }), key('ArrowLeft', { altKey: true }), key('t', { metaKey: true }), key('Tab'), key('F5'), key('F12')]) expect(swallowsSkipKey(e), e.key).toBe(false);
   });
 });

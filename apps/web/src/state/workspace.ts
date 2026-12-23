@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import {
   DOCK_IDS, LAYOUTS_KEY, MAX_LAYOUTS, PANEL_IDS, PRESETS, WORKSPACE_KEY, defaultWorkspace, dockWindow, isStream, openPanel, parseLayouts, parseWorkspace, placeOf, removeWindow,
-  sameLayout, streamId, withoutStreams, type PanelId, type PresetId, type Rect, type SavedLayout, type StorageLike, type StreamId, type Workspace,
+  sameLayout, setFolded, streamId, toFront, withoutStreams, type PanelId, type PresetId, type Rect, type SavedLayout, type StorageLike, type StreamId, type Workspace,
 } from '../lib/workspace';
+import { raisedWindows, type FloatWindow } from '../lib/floating';
 import { useStore } from './store';
 
 /** Where the panels are (lib/workspace.ts), remembered in this browser, and the layouts the user has saved. */
@@ -24,7 +25,7 @@ interface WorkspaceState {
   setOpen(open: Rect, stage: Rect): void;
   setMakeWay(on: boolean): void;
   togglePanel(id: PanelId): void;
-  /** make sure a panel can be seen, from code (the Enter key opens Objects for its search field) */
+  /** make sure a panel can be seen and used, from code: opened, unfolded, in front of Z (the Enter key opens Objects for its search field) */
   reveal(id: PanelId): void;
   applyPreset(id: PresetId): void;
   save(name: string): void;
@@ -73,7 +74,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
     reveal: (id) => {
       set({ clear: false, sheet: id });
-      put(openPanel(get().ws, id));
+      put(setFolded(openPanel(get().ws, id), id, false));
     },
     applyPreset: (id) => get().apply(PRESETS.find((p) => p.id === id)!.make(openStreams())),
     save: (name) => {
@@ -102,15 +103,16 @@ export const resetLayout = (): void => useWorkspace.getState().apply(defaultWork
 /** Which panels are on screen or in a dock. */
 export const openPanels = (ws: Workspace): PanelId[] => PANEL_IDS.filter((id) => placeOf(ws, id) !== 'closed');
 
-/** Streams come and go in the main store: a new one starts free and in front, a closed one leaves its dock. */
-export function syncStreams(): void {
+/** Streams come and go in the main store: a new one starts free and in front, one opened again comes to the front, a closed one leaves its dock. */
+export function syncStreams(before: readonly FloatWindow[] = []): void {
   const open = new Set(openStreams());
   useWorkspace.getState().update((ws) => {
     let next = ws;
     for (const id of open) if (placeOf(next, id) === 'closed') next = { ...next, front: [...next.front, id] };
     for (const id of [...DOCK_IDS.flatMap((d) => ws.docks[d].items.map((i) => i.id)), ...ws.front]) if (isStream(id) && !open.has(id)) next = removeWindow(next, id);
+    for (const url of raisedWindows(before, useStore.getState().floats)) next = toFront(next, streamId(url));
     return next;
   });
 }
 syncStreams();
-useStore.subscribe((s, p) => { if (s.floats !== p.floats) syncStreams(); });
+useStore.subscribe((s, p) => { if (s.floats !== p.floats) syncStreams(p.floats); });

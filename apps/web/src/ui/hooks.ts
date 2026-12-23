@@ -1,23 +1,45 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useState, type RefObject } from 'react';
 import { clock } from '../state/runtime';
+
+/** False inside a window that is put away or behind another (ui/Workspace.tsx): its content stays, its timers rest. */
+export const WindowShownContext = createContext(true);
 
 /** Simulation time (ms), refreshed on an interval; independent of scene frames. */
 export function useSimNow(intervalMs: number): number {
   const [t, setT] = useState(() => clock.now());
+  const shown = useContext(WindowShownContext);
   useEffect(() => {
+    if (!shown) return;
+    setT(clock.now());
     const id = setInterval(() => setT(clock.now()), intervalMs);
     return () => clearInterval(id);
-  }, [intervalMs]);
+  }, [intervalMs, shown]);
   return t;
 }
 
 export function useWallNow(intervalMs: number): number {
   const [t, setT] = useState(() => Date.now());
+  const shown = useContext(WindowShownContext);
   useEffect(() => {
+    if (!shown) return;
+    setT(Date.now());
     const id = setInterval(() => setT(Date.now()), intervalMs);
     return () => clearInterval(id);
-  }, [intervalMs]);
+  }, [intervalMs, shown]);
   return t;
+}
+
+export function useMediaQuery(query: string): boolean {
+  const [on, setOn] = useState(() => typeof matchMedia === 'function' && matchMedia(query).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const list = matchMedia(query);
+    const read = () => setOn(list.matches);
+    read();
+    list.addEventListener('change', read);
+    return () => list.removeEventListener('change', read);
+  }, [query]);
+  return on;
 }
 
 /**

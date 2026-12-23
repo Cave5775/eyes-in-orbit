@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { dataReady } from '../api/client';
-import { AGAIN, FIRST, MARK, eyeAt, eyePath, speedAt, type EyePose, type Pace } from '../lib/mark';
+import { AGAIN, FIRST, MARK, eyeAt, eyePath, speedAt, swallowsSkipKey, type EyePose, type Pace } from '../lib/mark';
 import { useBoot } from '../state/boot';
 import { runtime } from '../state/runtime';
 import { useStore } from '../state/store';
@@ -91,12 +91,26 @@ export function Boot() {
     void dataReady.then(() => setEngine(true));
     const long = setTimeout(() => setLate(true), MAX_MS);
     const skip = () => setSkipped(true);
+    // in the capture phase, ahead of every hotkey of the app; after the opening it lets everything by (this stays mounted)
+    let held = '';
+    const onKey = (e: KeyboardEvent) => {
+      const waiting = useBoot.getState().phase === 'wait';
+      if (!waiting && !(e.repeat && e.key === held)) return;
+      if (waiting) skip();
+      if (!swallowsSkipKey(e)) return;
+      held = e.key;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const onKeyUp = () => { held = ''; };
     window.addEventListener('pointerdown', skip);
-    window.addEventListener('keydown', skip);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKeyUp);
     return () => {
       clearTimeout(long);
       window.removeEventListener('pointerdown', skip);
-      window.removeEventListener('keydown', skip);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKeyUp);
     };
   }, []);
 

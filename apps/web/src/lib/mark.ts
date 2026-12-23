@@ -93,3 +93,7 @@ export function eyeAt(t: number, glideAt: number | null, p: Pace): EyePose {
   const u = unit((d - after) / p.widen);
   return { open: lids(d, p.last), widen: u * u * (3 - 2 * u), through: d >= p.last.close + p.last.shut / 2, done: d >= after + p.widen };
 }
+
+/** Whether the key that skips the opening is kept from the app (Z would clear the screen, H open help). The browser's own keys pass: Ctrl, Alt and Meta combinations, the F keys, Tab. */
+export const swallowsSkipKey = (e: { key: string; ctrlKey: boolean; altKey: boolean; metaKey: boolean }): boolean =>
+  !e.ctrlKey && !e.altKey && !e.metaKey && e.key !== 'Tab' && !/^F\d+$/.test(e.key);

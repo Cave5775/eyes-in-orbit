@@ -13,7 +13,7 @@ export type WinId = PanelId | StreamId;
 export type DockId = 'left' | 'right' | 'bottom';
 
 export interface Rect { x: number; y: number; w: number; h: number }
-export interface Viewport { w: number; h: number }
+export interface Viewport { w: number; h: number; /** where the workspace starts: the top bar, and the headline row when there is one (`topHeight`) */ top?: number }
 
 export interface DockItem {
   id: WinId;
@@ -56,6 +56,12 @@ export const DOCK_SPEC: Record<DockId, { def: number; min: number; max: number }
 /** The bars above and below the workspace, px (the same values as --top-h and --time-h in styles.css). */
 export const TOP_H = 44;
 export const TIME_H = 58;
+/** The headlines' own row under the top bar, px (--ticker-h). Only between the two widths: wider, they fit inside the bar; on a phone there are none. */
+export const TICKER_H = 24;
+export const PHONE_W = 560;
+export const TICKER_INLINE_ABOVE = 1100;
+export const topHeight = (w: number, headlines: boolean): number => TOP_H + (headlines && w > PHONE_W && w <= TICKER_INLINE_ABOVE ? TICKER_H : 0);
+const topOf = (vp: Viewport): number => vp.top ?? TOP_H;
 /** Gap between windows and round the docks, px. */
 export const GUT = 8;
 /** Title bar of a window, px. */
@@ -156,6 +162,19 @@ export function toFront(ws: Workspace, id: WinId): Workspace {
   return ws.front.at(-1) === id || !ws.front.includes(id) ? ws : { ...ws, front: [...ws.front.filter((f) => f !== id), id] };
 }
 
+/**
+ * Whether a panel that is off the screen keeps its content (search text, open branches, scroll position, tab, a playing video):
+ * it does while it is only put away (Z) or behind another panel in the sheet of a narrow window, not once it is closed. A
+ * selection with nothing selected is closed.
+ */
+export function keepsContent(ws: Workspace, id: PanelId, now: { compact: boolean; sheet: PanelId | null; selectionEmpty: boolean }): boolean {
+  if (id === 'selection' && now.selectionEmpty) return false;
+  return placeOf(ws, id) !== 'closed' || (now.compact && now.sheet === id);
+}
+
+/** A stream window folded to its title bar while free is minimised in the main store, and docking it restores it; a folded docked one is only folded here. */
+export const unfoldsOnDock = (id: WinId, from: { dock: DockId | null; folded: boolean }): boolean => isStream(id) && from.folded && from.dock === null;
+
 /** Open a closed panel in its home dock. */
 export function openPanel(ws: Workspace, id: PanelId): Workspace {
   return placeOf(ws, id) === 'closed' ? dockWindow(ws, id, PANELS[id].home) : ws;
@@ -185,9 +204,12 @@ export function setShare(ws: Workspace, id: DockId, lengths: ReadonlyMap<WinId, 
   const min = (w: WinId) => (isStream(w) ? 80 : id === 'bottom' ? PANELS[w].min.w : Math.min(PANELS[w].min.h, 120));
   const la = lengths.get(a) ?? 0, lb = lengths.get(b) ?? 0;
   const d = Math.round(clamp(delta, Math.min(0, min(a) - la), Math.max(0, lb - min(b))));
+  // only the two neighbours change, and they keep their combined weight: pixel weights for the visible ones would leave a folded
+  // or empty panel a sliver of the dock when it comes back
+  const both = ws.docks[id].items.reduce((s, i) => (i.id === a || i.id === b ? s + i.weight : s), 0);
   const items = ws.docks[id].items.map((i) => {
-    const len = i.id === a ? la + d : i.id === b ? lb - d : lengths.get(i.id);
-    return i.folded || len === undefined || isStream(i.id) ? i : { ...i, weight: len };
+    if ((i.id !== a && i.id !== b) || i.folded || isStream(i.id) || la + lb <= 0) return i;
+    return { ...i, weight: (both * (i.id === a ? la + d : lb - d)) / (la + lb) };
   });
   return { ...ws, docks: { ...ws.docks, [id]: { ...ws.docks[id], items } } };
 }
@@ -252,7 +274,7 @@ const round = (r: Rect): Rect => { const x = Math.round(r.x), y = Math.round(r.y
 export function solve(ws: Workspace, vp: Viewport, ctx: SolveContext): Solved {
   const docked: Solved['docked'] = new Map();
   const splits: Split[] = [];
-  const top = TOP_H, bottom = Math.max(top, vp.h - TIME_H);
+  const top = topOf(vp), bottom = Math.max(top, vp.h - TIME_H);
   if (vp.w <= COMPACT_W) return { docked, splits, open: { x: 0, y: top, w: vp.w, h: Math.max(0, bottom - RAIL_H - top) } };
 
   const items = { left: ws.docks.left.items.filter((i) => present(i, ctx)), right: ws.docks.right.items.filter((i) => present(i, ctx)), bottom: ws.docks.bottom.items.filter((i) => present(i, ctx)) };
@@ -316,8 +338,9 @@ export function solve(ws: Workspace, vp: Viewport, ctx: SolveContext): Solved {
 
 /** Keep a free window usable: inside the space between the bars, or at least with its title bar in reach. */
 export function clampFree(r: Rect, vp: Viewport): Rect {
-  const w = Math.min(r.w, vp.w - 2 * GUT), h = Math.min(r.h, Math.max(HEAD_H, vp.h - TOP_H - TIME_H - GUT));
-  return round({ x: clamp(r.x, 0, vp.w - w), y: clamp(r.y, TOP_H, vp.h - TIME_H - h), w, h });
+  const top = topOf(vp);
+  const w = Math.min(r.w, vp.w - 2 * GUT), h = Math.min(r.h, Math.max(HEAD_H, vp.h - top - TIME_H - GUT));
+  return round({ x: clamp(r.x, 0, vp.w - w), y: clamp(r.y, top, vp.h - TIME_H - h), w, h });
 }
 
 /** A window let go of a dock is this wide at most, px, so it does not cover what it was beside. */
@@ -345,7 +368,7 @@ export interface DropTarget { dock: DockId; before: WinId | null }
  * of a docked window. `solved` is the workspace without the window.
  */
 export function dropTarget(solved: Solved, vp: Viewport, px: number, py: number, wasFree = false): DropTarget | null {
-  if (vp.w <= COMPACT_W || py < TOP_H || py > vp.h) return null;
+  if (vp.w <= COMPACT_W || py < topOf(vp) || py > vp.h) return null;
   const of = (d: DockId) => [...solved.docked].filter(([, r]) => r.dock === d).map(([id, r]) => ({ id, ...r }));
   const span = (rs: Rect[]) => ({ x0: Math.min(...rs.map((r) => r.x)), x1: Math.max(...rs.map((r) => r.x + r.w)), y0: Math.min(...rs.map((r) => r.y)) });
   const before = (rs: (Rect & { id: WinId })[], at: number, axis: 'x' | 'y') => rs.find((r) => at <= r[axis] + (axis === 'x' ? r.w : r.h) / 2)?.id ?? null;

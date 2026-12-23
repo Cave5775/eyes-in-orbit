@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { DOCK_IDS, DOCK_LABEL, type DockId } from '../lib/workspace';
-import { useDismiss } from './hooks';
+import { useDismiss, WindowShownContext } from './hooks';
 
 /** What a window's title bar can do to the window (provided by ui/Workspace.tsx). */
 export interface WindowActions {
@@ -50,13 +50,25 @@ function MoveMenu({ win }: { win: WindowActions }) {
   const menu = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setAt(null), []);
   useDismiss(!!at, menu, close, button);
+  // the menu lies on the body: it must not outlive a window that is put away
+  const shown = useContext(WindowShownContext);
+  useEffect(() => { if (!shown) close(); }, [shown, close]);
   useLayoutEffect(() => { if (at) menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true }); }, [at]);
 
   const toggle = () => {
     const r = button.current!.getBoundingClientRect();
     setAt((v) => (v ? null : { x: Math.max(8, Math.min(r.right - 168, window.innerWidth - 176)), y: r.bottom + 176 > window.innerHeight ? r.top - 172 : r.bottom + 4 }));
   };
-  const pick = (fn: () => void) => () => { close(); fn(); };
+  const pick = (fn: () => void) => () => { close(); fn(); button.current?.focus({ preventScroll: true }); };
+  const onKey = (e: KeyboardEvent) => {
+    const items = [...menu.current!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+    const n = items.indexOf(document.activeElement as HTMLButtonElement);
+    const to = { ArrowDown: n + 1, ArrowUp: n - 1, Home: 0, End: -1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    e.stopPropagation();
+    items.at(to % items.length)?.focus();
+  };
   return (
     <>
       <button
@@ -65,7 +77,7 @@ function MoveMenu({ win }: { win: WindowActions }) {
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="currentColor"><circle cx="4" cy="2.5" r="1" /><circle cx="8" cy="2.5" r="1" /><circle cx="4" cy="6" r="1" /><circle cx="8" cy="6" r="1" /><circle cx="4" cy="9.5" r="1" /><circle cx="8" cy="9.5" r="1" /></svg>
       </button>
       {at && createPortal(
-        <div ref={menu} className="popover move-menu" role="menu" aria-label={`Move ${win.name}`} style={{ left: at.x, top: at.y }}>
+        <div ref={menu} className="popover move-menu" role="menu" aria-label={`Move ${win.name}`} style={{ left: at.x, top: at.y }} onKeyDown={onKey}>
           {DOCK_IDS.map((d) => (
             <button key={d} role="menuitem" className="move-row" disabled={win.dock === d} onClick={pick(() => win.moveTo(d))}>
               <DockGlyph dock={d} />Dock {DOCK_LABEL[d].toLowerCase()}

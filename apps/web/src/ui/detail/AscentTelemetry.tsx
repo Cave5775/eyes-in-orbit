@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { formatCountdown, sampleAscentRows, type AscentEvent, type AscentSeries, type Launch } from '@eio/core';
 import { api } from '../../api/client';
 import {
@@ -10,7 +10,7 @@ import { liveMission } from '../../lib/launch';
 import { jumpTitle } from '../../lib/launch-seek';
 import { jumpToFlightTime } from '../../state/seek';
 import { useStore } from '../../state/store';
-import { useSimNow } from '../hooks';
+import { useSimNow, WindowShownContext } from '../hooks';
 import './AscentTelemetry.css';
 
 const W = 340;
@@ -47,12 +47,13 @@ export function AscentTelemetry({ launch }: { launch: Launch }) {
 
   // poll while the vehicle is flying so rows posted by a script show up even without a push
   const flying = !!series && tSec >= -30 && tSec <= tMax + 60;
+  const shown = useContext(WindowShownContext);
   useEffect(() => {
-    if (!flying) return;
+    if (!flying || !shown) return;
     let cancel: (() => void) | undefined;
     const id = setInterval(() => { cancel?.(); cancel = load(); }, 5000);
     return () => { clearInterval(id); cancel?.(); };
-  }, [flying, load]);
+  }, [flying, shown, load]);
 
   if (series === undefined) return <div className="at"><div className="section-title">Ascent telemetry</div><div className="at-note dim">Loading…</div></div>;
   if (series === null || (!series.modeled && !series.live && !series.file)) {

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { focusesSearch } from './lib/focus-search';
+import { focusesSearch, onScreen } from './lib/focus-search';
 import { skyCoversScene } from './lib/sky-mode';
 import { useBoot } from './state/boot';
 import { runtime } from './state/runtime';
@@ -38,7 +38,8 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Z puts the panels away and back; Enter brings the Objects panel up when it is closed (open, it takes the key itself: ui/EntityBrowser.tsx)
+  // Z puts the panels away and back; Enter brings the Objects panel up when its search field is out of reach (closed, folded,
+  // put away, behind another panel); on screen it takes the key itself (ui/EntityBrowser.tsx)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const w = useWorkspace.getState();
@@ -46,10 +47,12 @@ export function App() {
         const t = e.target as HTMLElement | null;
         if (t?.closest?.('input, textarea, select, [contenteditable]')) return;
         w.setClear(!w.clear);
-      } else if (!document.querySelector('.panel.objects') && focusesSearch(e, { skyCovers: skyCoversScene(useView.getState().sky.phase) })) {
+      } else {
+        const field = () => document.querySelector<HTMLInputElement>('.panel.objects .search-box input');
+        if (onScreen(field()) || !focusesSearch(e, { skyCovers: skyCoversScene(useView.getState().sky.phase), popoverOpen: !!document.querySelector('.popover, [aria-modal="true"]') })) return;
         e.preventDefault();
         w.reveal('objects');
-        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.panel.objects .search-box input')?.focus());
+        requestAnimationFrame(() => { field()?.focus(); field()?.select(); });
       }
     };
     window.addEventListener('keydown', onKey);

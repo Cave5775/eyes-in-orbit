@@ -40,15 +40,17 @@ export interface TileProps extends Tip {
   short?: string;
   /** a warning stamped on the tile, to be seen before it is pressed */
   badge?: string;
+  /** cannot be changed here; `hint` says why */
+  disabled?: boolean;
 }
 
-export function Tile({ tips, label, hint, checked, onChange, icon, art, name, value, short, badge }: TileProps) {
+export function Tile({ tips, label, hint, checked, onChange, icon, art, name, value, short, badge, disabled }: TileProps) {
   const id = useId();
   const on = tips.on(label);
   return (
     <label className={name ? 'tile choice' : 'tile'} onPointerEnter={on.onPointerEnter} onPointerLeave={on.onPointerLeave}>
       <input
-        type={name ? 'radio' : 'checkbox'} name={name} value={value} checked={checked} aria-label={label} aria-describedby={id}
+        type={name ? 'radio' : 'checkbox'} name={name} value={value} checked={checked} disabled={disabled} aria-label={label} aria-describedby={id}
         onChange={(e) => { tips.changed(label); onChange(e.target.checked); }} onFocus={on.onFocus} onBlur={on.onBlur}
       />
       <span className="tile-face">

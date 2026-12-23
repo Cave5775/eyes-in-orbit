@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { emptyHint } from '../lib/browser-ui';
 import { kindLabel, launchOf } from '../lib/entity';
 import { typeOf, viewClass } from '../lib/view-class';
@@ -11,6 +11,7 @@ import { LaunchTab } from './detail/LaunchTab';
 import { NewsTab } from './detail/NewsTab';
 import { StreamTab } from './detail/StreamTab';
 import { TelemetryTab } from './detail/TelemetryTab';
+import { WindowShownContext } from './hooks';
 import { PanelHead } from './PanelHead';
 
 type TabId = 'telemetry' | 'about' | 'launch' | 'stream' | 'news';
@@ -29,6 +30,11 @@ export function DetailPanel() {
   // a lander, rover or aircraft on another body also has a Close-up: a few km over the site (and its traverse)
   const onSurface = !!rec && viewClass(rec) === 'surface';
   const [tab, setTab] = useState<TabId>('telemetry');
+  // put away while the selection changes: the new object's tab is not loaded (About and News fetch) until the panel is seen again
+  const shown = useContext(WindowShownContext);
+  const seen = useRef(selectedId);
+  if (shown) seen.current = selectedId;
+  const unseen = seen.current !== selectedId;
 
   const launch = useMemo(() => launchOf(rec, launches), [rec, launches]);
   const streams = rec?.links?.streams?.length ? rec.links.streams : launch?.streams ?? [];
@@ -102,13 +108,13 @@ export function DetailPanel() {
           <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'tab on' : 'tab'} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
-      <div className="tab-body" key={`${rec.id}:${tab}`}>
+      {!unseen && <div className="tab-body" key={`${rec.id}:${tab}`}>
         {tab === 'telemetry' && <TelemetryTab rec={rec} />}
         {tab === 'about' && <AboutTab key={rec.id} rec={rec} />}
         {tab === 'launch' && launch && <LaunchTab launch={launch} />}
         {tab === 'stream' && <StreamTab key={rec.id} streams={streams} />}
         {tab === 'news' && <NewsTab key={rec.id} entityId={rec.id} />}
-      </div>
+      </div>}
     </aside>
   );
 }

@@ -21,7 +21,7 @@ import {
   acceptTag, activeTag, backspaceRemovesChip, suggestTags, type TagKey, type TagSuggestion,
 } from '../lib/search-tags';
 import { perf } from '../lib/perf';
-import { focusesSearch } from '../lib/focus-search';
+import { focusesSearch, onScreen } from '../lib/focus-search';
 import { skyCoversScene } from '../lib/sky-mode';
 import { clock, ensureInGraph, graph, runtime } from '../state/runtime';
 import { useStore } from '../state/store';
@@ -96,7 +96,6 @@ export function EntityBrowser() {
   const [dismissed, setDismissed] = useState(false);
   const [sel, setSel] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const panelRef = useRef<HTMLElement>(null);
   /** bumped when the main-thread graph gained the records a distance sort reads, so the sort is taken again */
   const [graphTick, setGraphTick] = useState(0);
   /** explicit open / closed choices of tree nodes by row key; they win over the defaults (see buildTreeRows) */
@@ -122,11 +121,10 @@ export function EntityBrowser() {
   // Enter (nothing else wants it: not in a field, a row, a button or a link; not in the Sky view) goes to the search field
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      const panel = panelRef.current;
       const ctx = {
         skyCovers: skyCoversScene(useView.getState().sky.phase),
         // the panel is not on screen, or a popover / menu / dialog (Settings, View, Data streams, scene help, the pick list) is open
-        panelHidden: !panel || panel.getClientRects().length === 0,
+        panelHidden: !onScreen(inputRef.current),
         popoverOpen: !!document.querySelector('.popover, [aria-modal="true"]'),
       };
       if (!focusesSearch(e, ctx)) return;
@@ -512,7 +510,7 @@ export function EntityBrowser() {
   };
 
   return (
-    <aside className="panel objects" ref={panelRef}>
+    <aside className="panel objects">
       <PanelHead>
         <span>Objects</span>
         <select

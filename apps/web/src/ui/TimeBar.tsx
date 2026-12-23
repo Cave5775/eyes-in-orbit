@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fmtUtc } from '../lib/format';
 import {
   digitsOnly, offsetFields, offsetMs, parseOffsetFields, parseOffsetText, simTimeAt, type OffsetFields,
@@ -6,7 +6,7 @@ import {
 import { SPEEDS, fmtRateLabel, signedRate, splitRate, type RatePref } from '../lib/time-rate';
 import { clock } from '../state/runtime';
 import { useStore } from '../state/store';
-import { useSimNow } from './hooks';
+import { useDismiss, useSimNow } from './hooks';
 import { Timeline } from './Timeline';
 
 type FieldKey = 'days' | 'hours' | 'minutes' | 'seconds';
@@ -89,9 +89,66 @@ export function TimeBar() {
     clock.goLive();
   };
 
+  // narrow windows: the speeds and the offset in a popover over the bar (styles.css hides their places in it)
+  const [rates, setRates] = useState(false);
+  const rateRoot = useRef<HTMLDivElement>(null);
+  const rateButton = useRef<HTMLButtonElement>(null);
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  // closing keeps what was typed (the field may not get a blur), Esc drops it: this listener is added before useDismiss's
+  useEffect(() => {
+    if (!rates) return;
+    const drop = (e: KeyboardEvent) => { if (e.key === 'Escape') { editRef.current = null; setEditState(null); } };
+    window.addEventListener('keydown', drop, true);
+    return () => window.removeEventListener('keydown', drop, true);
+  }, [rates]);
+  const closeRates = useCallback(() => { commitRef.current(); setRates(false); }, []);
+  useDismiss(rates, rateRoot, closeRates, rateButton);
+
   const modeLabel = fmtRateLabel(snap.mode, snap.rate);
   const rewinding = !live && cur.reverse;
   const [utcDate, utcTime] = fmtUtc(now).split(' ');
+
+  /** offset from now: T+dd:hh:mm:ss, editable in place */
+  const offset = (
+    <div
+      className={edit ? 'offset editing' : 'offset'} role="group" aria-label="Offset from now"
+      title="Simulation time relative to now, +/-dd:hh:mm:ss. Type a value and press Enter (or leave the field) to jump there"
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) commit(); }}>
+      <span className="offset-t" aria-hidden="true">T</span>
+      <button className="sign" type="button" onClick={flipSign} aria-label={shown.sign < 0 ? 'Behind now (click for ahead)' : 'Ahead of now (click for behind)'}>
+        {shown.sign < 0 ? '−' : '+'}
+      </button>
+      {FIELDS.map((f, i) => (
+        <span key={f.key} className="tf-wrap">
+          {i > 0 && <i>{i === 1 ? 'd' : ':'}</i>}
+          <input
+            className={`tf tf-${f.key}`} type="text" inputMode="numeric" autoComplete="off" spellCheck={false}
+            value={shown[f.key]} placeholder={f.ph} aria-label={`Offset from now, ${f.label}`} title={f.label}
+            onFocus={(e) => {
+              // freeze the display for as long as a field has focus
+              if (!editRef.current) setEdit({ ...offsetFields(offsetMs(clock.now(), Date.now())), dirty: false });
+              e.target.select();
+            }}
+            onChange={(e) => onField(f.key, f.max, e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') { commit(); e.currentTarget.blur(); }
+              else if (e.key === 'Escape') { setEdit(null); e.currentTarget.blur(); }
+            }}
+          />
+        </span>
+      ))}
+    </div>
+  );
+  const speeds = (
+    <div className="speeds" role="group" aria-label="Speed">
+      {SPEEDS.map((r) => (
+        <button key={r} className={!live && cur.speed === r ? 'key on' : 'key'} aria-pressed={!live && cur.speed === r} onClick={() => chooseSpeed(r)} title={`${r} s of simulation time per real second`}>
+          ×{r}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <footer className="timebar">
@@ -100,35 +157,7 @@ export function TimeBar() {
         <span className="utc-date">{utcDate}</span>
       </div>
 
-      {/* offset from now: T+dd:hh:mm:ss, editable in place */}
-      <div
-        className={edit ? 'offset editing' : 'offset'} role="group" aria-label="Offset from now"
-        title="Simulation time relative to now, +/-dd:hh:mm:ss. Type a value and press Enter (or leave the field) to jump there"
-        onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) commit(); }}>
-        <span className="offset-t" aria-hidden="true">T</span>
-        <button className="sign" type="button" onClick={flipSign} aria-label={shown.sign < 0 ? 'Behind now (click for ahead)' : 'Ahead of now (click for behind)'}>
-          {shown.sign < 0 ? '−' : '+'}
-        </button>
-        {FIELDS.map((f, i) => (
-          <span key={f.key} className="tf-wrap">
-            {i > 0 && <i>{i === 1 ? 'd' : ':'}</i>}
-            <input
-              className={`tf tf-${f.key}`} type="text" inputMode="numeric" autoComplete="off" spellCheck={false}
-              value={shown[f.key]} placeholder={f.ph} aria-label={`Offset from now, ${f.label}`} title={f.label}
-              onFocus={(e) => {
-                // freeze the display for as long as a field has focus
-                if (!editRef.current) setEdit({ ...offsetFields(offsetMs(clock.now(), Date.now())), dirty: false });
-                e.target.select();
-              }}
-              onChange={(e) => onField(f.key, f.max, e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') { commit(); e.currentTarget.blur(); }
-                else if (e.key === 'Escape') { setEdit(null); e.currentTarget.blur(); }
-              }}
-            />
-          </span>
-        ))}
-      </div>
+      {offset}
 
       <div className="transport" role="group" aria-label="Time">
         <button className={live ? 'key on live' : 'key'} onClick={goLive} aria-pressed={live} title="Real time at ×1">
@@ -147,12 +176,19 @@ export function TimeBar() {
           title="Rewind: run time backwards at the selected speed (click again for forwards)">
           <svg width="12" height="10" viewBox="0 0 12 10" aria-hidden="true"><path d="M6 1v8L1 5zM11 1v8L6 5z" fill="currentColor" /></svg>
         </button>
-        <div className="speeds" role="group" aria-label="Speed">
-          {SPEEDS.map((r) => (
-            <button key={r} className={!live && cur.speed === r ? 'key on' : 'key'} aria-pressed={!live && cur.speed === r} onClick={() => chooseSpeed(r)} title={`${r} s of simulation time per real second`}>
-              ×{r}
-            </button>
-          ))}
+        {speeds}
+        <div className="rate" ref={rateRoot}>
+          <button
+            ref={rateButton} className={rates ? 'key on' : 'key'} onClick={() => (rates ? closeRates() : setRates(true))}
+            aria-expanded={rates} aria-haspopup="dialog" aria-label={`Speed and time offset (speed ×${cur.speed})`} title="Speed and offset from now">
+            ×{cur.speed}
+          </button>
+          {rates && (
+            <div className="popover rate-pop" role="dialog" aria-label="Speed and time offset">
+              {speeds}
+              {offset}
+            </div>
+          )}
         </div>
       </div>
 

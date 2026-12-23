@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { focusesSearch, handlesEnterItself, type EnterKeyLike, type TargetLike } from '../src/lib/focus-search';
+import { focusesSearch, handlesEnterItself, onScreen, type EnterKeyLike, type TargetLike } from '../src/lib/focus-search';
 
 const el = (tagName: string, extra: Partial<TargetLike> & { attrs?: Record<string, string> } = {}): TargetLike => ({
   tagName, isContentEditable: false, parentElement: null, ...extra,
@@ -47,5 +47,15 @@ describe('Enter focuses the search field', () => {
   });
   it('handlesEnterItself is false for a plain tree of divs', () => {
     expect(handlesEnterItself(el('DIV', { parentElement: el('MAIN') }))).toBe(false);
+  });
+});
+
+describe('a field on screen', () => {
+  const field = (rects: number, inert: boolean) => ({ closest: (s: string) => (inert && s === '[inert]' ? {} : null), getClientRects: () => ({ length: rects }) });
+  it('is drawn and not in a folded or put-away window', () => {
+    expect(onScreen(field(1, false))).toBe(true);
+    expect(onScreen(field(1, true))).toBe(false); // hidden with visibility, or folded: it still has a box
+    expect(onScreen(field(0, false))).toBe(false);
+    expect(onScreen(null)).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
-  GUT, HEAD_H, LIFT_W, MAX_LAYOUTS, PANELS, PANEL_IDS, PRESETS, TIME_H, TOP_H, clampFree, clearOf, defaultWorkspace, dockWindow, dropTarget, freeWindow, liftedSize, openPanel,
+  GUT, HEAD_H, LIFT_W, MAX_LAYOUTS, PANELS, PANEL_IDS, PRESETS, TICKER_H, TIME_H, TOP_H, keepsContent, topHeight, unfoldsOnDock, clampFree, clearOf, defaultWorkspace, dockWindow, dropTarget, freeWindow, liftedSize, openPanel,
   parseLayouts, parseWorkspace, placeOf, removeWindow, sameLayout, setDockSize, setFolded, setShare, solve, splitLength, streamId, toFront, withoutStreams,
   type Rect, type SolveContext, type Workspace,
 } from '../src/lib/workspace';
@@ -41,6 +41,53 @@ describe('solve', () => {
   });
   it('leaves a folded window its title bar', () => {
     expect(solve(setFolded(defaultWorkspace(), 'objects', true), VP, ctx()).docked.get('objects')!.h).toBe(HEAD_H);
+  });
+});
+
+describe('the headline row', () => {
+  it('is its own row only between a phone and a wide window, and only with headlines', () => {
+    for (const w of [561, 700, 1000, 1100]) expect(topHeight(w, true), `${w}`).toBe(TOP_H + TICKER_H);
+    for (const w of [390, 560, 1101, 1440]) expect(topHeight(w, true), `${w}`).toBe(TOP_H);
+    expect(topHeight(1000, false)).toBe(TOP_H);
+  });
+  it('moves the docks, the open part and free windows below it', () => {
+    const vp = { w: 1000, h: 700, top: TOP_H + TICKER_H };
+    const s = solve(defaultWorkspace(), vp, ctx());
+    for (const [id, r] of s.docked) expect(r.y, id).toBeGreaterThanOrEqual(vp.top);
+    expect(s.open.y).toBe(vp.top);
+    expect(s.open.y + s.open.h).toBeLessThanOrEqual(vp.h - TIME_H);
+    expect(solve(defaultWorkspace(), { w: 700, h: 900, top: vp.top }, ctx()).open.y).toBe(vp.top);
+    const r = clampFree({ x: 0, y: 0, w: 300, h: 2000 }, vp);
+    expect(r.y).toBe(vp.top);
+    expect(r.y + r.h).toBeLessThanOrEqual(vp.h - TIME_H);
+  });
+});
+
+describe('a panel off the screen', () => {
+  const wide = { compact: false, sheet: null, selectionEmpty: false };
+  it('keeps its content while it is only put away or behind another in the sheet', () => {
+    const ws = defaultWorkspace();
+    for (const id of ['objects', 'selection', 'launches'] as const) {
+      expect(keepsContent(ws, id, wide), id).toBe(true);
+      expect(keepsContent(ws, id, { ...wide, compact: true, sheet: 'observatories' }), id).toBe(true);
+      expect(keepsContent(ws, id, { ...wide, compact: true }), id).toBe(true);
+    }
+  });
+  it('lets it go once closed, and a selection with nothing selected', () => {
+    const ws = removeWindow(defaultWorkspace(), 'objects');
+    expect(keepsContent(ws, 'objects', wide)).toBe(false);
+    expect(keepsContent(ws, 'objects', { ...wide, sheet: 'objects' })).toBe(false); // a sheet left over from a narrow window
+    expect(keepsContent(ws, 'objects', { ...wide, compact: true, sheet: 'objects' })).toBe(true);
+    expect(keepsContent(defaultWorkspace(), 'selection', { ...wide, selectionEmpty: true })).toBe(false);
+  });
+});
+
+describe('docking a stream', () => {
+  it('restores only a free one that was folded (minimised in the main store)', () => {
+    expect(unfoldsOnDock(A, { dock: null, folded: true })).toBe(true);
+    expect(unfoldsOnDock(A, { dock: 'right', folded: true })).toBe(false);
+    expect(unfoldsOnDock(A, { dock: null, folded: false })).toBe(false);
+    expect(unfoldsOnDock('objects', { dock: null, folded: true })).toBe(false);
   });
 });
 
@@ -137,6 +184,22 @@ describe('dragging a window that is already free', () => {
   });
 });
 
+describe('resizing between two windows', () => {
+  it('leaves a folded or empty panel its share of the dock', () => {
+    // objects and launches open, observatories folded between them
+    let ws = setFolded(dockWindow(defaultWorkspace(), 'launches', 'left'), 'observatories', true);
+    ws = dockWindow(ws, 'selection', 'left');
+    const weights = (w: Workspace) => Object.fromEntries(w.docks.left.items.map((i) => [i.id, i.weight]));
+    const before = weights(ws);
+    const len = new Map([...solve(ws, VP, ctx({ selectionEmpty: true })).docked].filter(([, r]) => r.dock === 'left').map(([id, r]) => [id, r.h]));
+    const next = weights(setShare(ws, 'left', len, 'objects', 'launches', -40));
+    expect(next.observatories).toBe(before.observatories);
+    expect(next.selection).toBe(before.selection);
+    expect(next.objects + next.launches).toBeCloseTo(before.objects + before.launches, 9);
+    expect(next.objects / next.launches).toBeCloseTo((len.get('objects')! - 40) / (len.get('launches')! + 40), 9);
+  });
+});
+
 describe('clearOf', () => {
   const open = { x: 300, y: 44, w: 1100, h: 700 };
   it('is all of the open part with nothing in the way', () => {
@@ -191,6 +254,21 @@ describe('the workspace store', () => {
     expect(st().clear).toBe(false);
     expect(openPanels(st().ws)).toEqual(PANEL_IDS);
     expect(PANELS.objects.home).toBe('left');
+  });
+  it('reveals a folded panel unfolded', () => {
+    st().update((w) => setFolded(w, 'objects', true));
+    st().reveal('objects');
+    expect(st().ws.docks.left.items.find((i) => i.id === 'objects')!.folded).toBeUndefined();
+  });
+  it('brings a stream opened again to the front, over a panel', () => {
+    const url = 'https://www.youtube.com/embed/aaaaaaaaaaa?autoplay=1';
+    const id = streamId(url);
+    useStore.getState().openFloat(url, 'One');
+    expect(st().ws.front.at(-1)).toBe(id);
+    st().update((w) => freeWindow(w, 'objects'));
+    expect(st().ws.front.at(-1)).toBe('objects');
+    useStore.getState().openFloat(url, 'One');
+    expect(st().ws.front.at(-1)).toBe(id);
   });
   it('saves a layout, returns to it and forgets it', () => {
     st().applyPreset('launch');
