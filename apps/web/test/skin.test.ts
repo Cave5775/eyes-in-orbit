@@ -7,19 +7,20 @@ import { loadSkin } from '../src/state/skin';
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const skinsCss = read('../src/skins.css');
+const stylesCss = read('../src/styles.css');
 const html = read('../index.html');
 
 describe('parseSkin / serialiseSkin', () => {
-  it('knows the three skins, classic first and the default', () => {
-    expect(SKINS.map((s) => s.id)).toEqual(['classic', 'terminal', 'mission']);
-    expect(DEFAULT_SKIN).toBe('classic');
+  it('knows the four skins, orbit first and the default', () => {
+    expect(SKINS.map((s) => s.id)).toEqual(['orbit', 'classic', 'terminal', 'mission']);
+    expect(DEFAULT_SKIN).toBe('orbit');
     for (const s of SKINS) { expect(s.label.length).toBeGreaterThan(0); expect(s.hint.length).toBeGreaterThan(0); }
   });
   it('round-trips every skin', () => {
     for (const s of SKINS) expect(parseSkin(serialiseSkin(s.id))).toBe(s.id);
   });
-  it('reads anything unknown as classic', () => {
-    for (const v of [null, undefined, '', 'Terminal', 'TERMINAL', ' mission', 'space', 'null', '1', 0, {}, []]) expect(parseSkin(v), String(v)).toBe('classic');
+  it('reads anything unknown as orbit', () => {
+    for (const v of [null, undefined, '', 'Terminal', 'TERMINAL', ' mission', 'space', 'null', '1', 0, {}, []]) expect(parseSkin(v), String(v)).toBe('orbit');
   });
 });
 
@@ -29,11 +30,11 @@ describe('loadSkin', () => {
     expect(loadSkin({ getItem: (k) => (k === 'eio.skin' ? 'terminal' : null) })).toBe('terminal');
     expect(loadSkin({ getItem: () => 'mission' })).toBe('mission');
   });
-  it('is classic with nothing stored, junk stored, no storage or blocked storage', () => {
-    expect(loadSkin({ getItem: () => null })).toBe('classic');
-    expect(loadSkin({ getItem: () => 'neon' })).toBe('classic');
-    expect(loadSkin(null)).toBe('classic');
-    expect(loadSkin({ getItem: () => { throw new Error('blocked'); } })).toBe('classic');
+  it('is orbit with nothing stored, junk stored, no storage or blocked storage', () => {
+    expect(loadSkin({ getItem: () => null })).toBe('orbit');
+    expect(loadSkin({ getItem: () => 'neon' })).toBe('orbit');
+    expect(loadSkin(null)).toBe('orbit');
+    expect(loadSkin({ getItem: () => { throw new Error('blocked'); } })).toBe('orbit');
   });
 });
 
@@ -49,10 +50,14 @@ describe('index.html first-paint script', () => {
 
 /** The declaration blocks of skins.css for one skin's `:root[data-skin='...']` rule. */
 function rootBlock(id: string): string {
+  if (id === DEFAULT_SKIN) return /:root\s*\{([^}]*)\}/.exec(stylesCss)?.[1] ?? ''; // the stylesheet's own tokens
   const m = new RegExp(`:root\\[data-skin='${id}'\\]\\s*\\{([^}]*)\\}`).exec(skinsCss);
   return m?.[1] ?? '';
 }
-const prop = (block: string, name: string) => new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`).exec(block)?.[1].toLowerCase();
+const prop = (block: string, name: string): string | undefined => {
+  const v = new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6}|var\\((--[a-z0-9-]+)\\))`).exec(block);
+  return v?.[2] ? prop(block, v[2]) : v?.[1].toLowerCase();
+};
 
 type Rgb = [number, number, number];
 const rgb = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as Rgb;
@@ -62,9 +67,9 @@ const contrast = (a: Rgb, b: Rgb) => { const x = luminance(a), y = luminance(b);
 
 describe('skins.css', () => {
   const others = SKINS.filter((s) => s.id !== DEFAULT_SKIN);
-  it('has a token block for every skin but classic, and none for classic', () => {
+  it('has a token block for every skin but orbit, and none for orbit', () => {
     for (const s of others) expect(rootBlock(s.id), s.id).not.toBe('');
-    expect(skinsCss).not.toContain("data-skin='classic'");
+    expect(skinsCss).not.toContain("data-skin='orbit'");
   });
   it('shares the category colours and the feed states: no skin redefines them', () => {
     for (const s of others) {
@@ -74,7 +79,7 @@ describe('skins.css', () => {
     }
   });
   it('keeps the category colours readable (4.5:1) on every skin\'s scene and panels', () => {
-    for (const s of others) {
+    for (const s of SKINS) {
       const b = rootBlock(s.id);
       const bg = prop(b, '--bg'), panel = prop(b, '--panel');
       expect(bg, `${s.id} --bg`).toBeDefined();
@@ -86,7 +91,7 @@ describe('skins.css', () => {
     }
   });
   it('keeps text, engaged keys and secondary text legible on every skin', () => {
-    for (const s of others) {
+    for (const s of SKINS) {
       const b = rootBlock(s.id);
       const panel = rgb(prop(b, '--panel')!);
       expect(contrast(rgb(prop(b, '--ink')!), panel), `${s.id} ink`).toBeGreaterThanOrEqual(7);

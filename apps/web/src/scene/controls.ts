@@ -62,6 +62,8 @@ export class OrbitRig {
   readonly pan = new THREE.Vector3();
   readonly target = new THREE.Vector3();
   onUserInput?: () => void;
+  /** the height in CSS px that `camera.fov` spans (the stage: the canvas can be taller) */
+  viewHeight: () => number = () => this.dom.clientHeight;
   /** the camera smoothing parameters for this moment, or null when input must be applied directly (see the class comment) */
   smoothing: (() => SmoothParams | null) | null = null;
   /** surface mode: a pan drag asks to move the ground target by this many km along the frame's east and north axes */
@@ -398,7 +400,7 @@ export class OrbitRig {
 
   private orbitBy(dx: number, dy: number): void {
     if (this.mode === 'firstPerson') {
-      const v = firstPersonDrag(this.az, this.el, dx, dy, this.camera.fov, this.dom.clientHeight);
+      const v = firstPersonDrag(this.az, this.el, dx, dy, this.camera.fov, this.viewHeight());
       this.az = v.az;
       this.el = v.el;
       return;
@@ -421,7 +423,7 @@ export class OrbitRig {
 
   private panBy(dx: number, dy: number): void {
     if (this.mode === 'firstPerson') return; // no pan: the camera stays at the observatory
-    const k = (2 * this.dist * Math.tan((this.camera.fov * Math.PI) / 360)) / this.dom.clientHeight;
+    const k = (2 * this.dist * Math.tan((this.camera.fov * Math.PI) / 360)) / this.viewHeight();
     if (this.mode === 'surface') {
       // the target slides along the ground at its own height: the owner moves it (and stops following whatever it followed)
       const d = groundPanDelta(this.az, this.el, dx, dy, k);

@@ -1,22 +1,21 @@
 import { useEffect } from 'react';
-import { usePanels } from './state/panels';
+import { focusesSearch } from './lib/focus-search';
+import { skyCoversScene } from './lib/sky-mode';
+import { useBoot } from './state/boot';
 import { runtime } from './state/runtime';
 import { leaveSkyView } from './state/sky-flow';
 import { useStore } from './state/store';
 import { useView } from './state/view';
-import { DetailPanel } from './ui/DetailPanel';
-import { EntityBrowser } from './ui/EntityBrowser';
-import { FloatingLayer } from './ui/FloatingLayer';
-import { LaunchBoard } from './ui/LaunchBoard';
+import { useWorkspace } from './state/workspace';
+import { Boot } from './ui/Boot';
 import { PerfOverlay } from './ui/PerfOverlay';
-import { NewsTicker } from './ui/NewsTicker';
-import { ObservatoryPanel } from './ui/ObservatoryPanel';
-import { ResizableLayout } from './ui/ResizableLayout';
 import { SceneView } from './ui/SceneView';
+import { TimeBar } from './ui/TimeBar';
 import { TopBar } from './ui/TopBar';
+import { Workspace } from './ui/Workspace';
 
 export function App() {
-  const panels = usePanels((s) => s.visible);
+  const boot = useBoot((s) => s.phase);
 
   // Esc: drop selection and return to the Earth view (ignored while typing)
   useEffect(() => {
@@ -38,25 +37,32 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Z puts the panels away and back; Enter brings the Objects panel up when it is closed (open, it takes the key itself: ui/EntityBrowser.tsx)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const w = useWorkspace.getState();
+      if (e.key.toLowerCase() === 'z' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat) {
+        const t = e.target as HTMLElement | null;
+        if (t?.closest?.('input, textarea, select, [contenteditable]')) return;
+        w.setClear(!w.clear);
+      } else if (!document.querySelector('.panel.objects') && focusesSearch(e, { skyCovers: skyCoversScene(useView.getState().sky.phase) })) {
+        e.preventDefault();
+        w.reveal('objects');
+        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.panel.objects .search-box input')?.focus());
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   return (
-    <>
-      <ResizableLayout>
-        <TopBar />
-        <EntityBrowser />
-        <SceneView />
-        <DetailPanel />
-        {/* the bottom row exists only while the launch board or the observatory panel is shown (View menu) */}
-        {(panels.board || panels.observatories) && (
-          <div className={panels.board && panels.observatories ? 'bottom two' : 'bottom'}>
-            {panels.board && <LaunchBoard />}
-            {panels.observatories && <ObservatoryPanel />}
-          </div>
-        )}
-        {panels.ticker && <NewsTicker />}
-      </ResizableLayout>
-      {/* outside the grid: floating stream windows sit above the whole app */}
-      <FloatingLayer />
+    <div className="app" data-boot={boot}>
+      <SceneView />
+      <Workspace />
+      <TopBar />
+      <TimeBar />
       <PerfOverlay />
-    </>
+      <Boot />
+    </div>
   );
 }

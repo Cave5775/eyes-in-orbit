@@ -11,6 +11,7 @@ import { LaunchTab } from './detail/LaunchTab';
 import { NewsTab } from './detail/NewsTab';
 import { StreamTab } from './detail/StreamTab';
 import { TelemetryTab } from './detail/TelemetryTab';
+import { PanelHead } from './PanelHead';
 
 type TabId = 'telemetry' | 'about' | 'launch' | 'stream' | 'news';
 
@@ -18,7 +19,6 @@ export function DetailPanel() {
   const selectedId = useStore((s) => s.selectedId);
   const rec = useStore((s) => (s.selectedId ? s.entities.get(s.selectedId) : undefined));
   const launches = useStore((s) => s.launches);
-  const selectObject = useStore((s) => s.selectObject);
   const frame = useStore((s) => s.frame);
   const frameLocked = useStore((s) => s.frameLocked);
   const setFrame = useStore((s) => s.setFrame);
@@ -48,18 +48,15 @@ export function DetailPanel() {
 
   if (!selectedId || !rec) {
     return (
-      <aside className="panel right">
-        <div className="panel-head"><span>Selection</span></div>
+      <aside className="panel selection">
+        <PanelHead><span>Selection</span></PanelHead>
         <div className="empty big">{emptyHint()}</div>
       </aside>
     );
   }
   return (
-    <aside className="panel right">
-      <div className="panel-head">
-        <span className="detail-name" title={rec.name}>{rec.name}</span>
-        <button className="btn icon" onClick={() => selectObject(null)} aria-label="Clear selection" title="Clear selection">&times;</button>
-      </div>
+    <aside className="panel selection">
+      <PanelHead><span className="detail-name" title={rec.name}>{rec.name}</span></PanelHead>
       <div className="detail-sub">
         <span>{kindLabel(typeOf(rec))}</span>
         {rec.group && <span>{rec.group}</span>}
@@ -105,7 +102,7 @@ export function DetailPanel() {
           <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'tab on' : 'tab'} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
-      <div className="tab-body">
+      <div className="tab-body" key={`${rec.id}:${tab}`}>
         {tab === 'telemetry' && <TelemetryTab rec={rec} />}
         {tab === 'about' && <AboutTab key={rec.id} rec={rec} />}
         {tab === 'launch' && launch && <LaunchTab launch={launch} />}

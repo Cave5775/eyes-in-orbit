@@ -1,18 +1,19 @@
 /**
  * Skins: the look of the interface, one `data-skin` attribute on the root element (`<html>`). Each skin is a set of
  * token overrides in `skins.css` (colours, type, radii, shadows, a few decorative touches), so no component knows which
- * skin is active. `classic` is the stylesheet's own defaults. The choice is remembered in `localStorage['eio.skin']`;
- * anything unknown, and blocked storage, reads as `classic`.
+ * skin is active. `orbit` is the stylesheet's own defaults. The choice is remembered in `localStorage['eio.skin']`;
+ * anything unknown, and blocked storage, reads as `orbit`.
  */
 export const SKINS = [
-  { id: 'classic', label: 'Classic', hint: 'Graphite and ink, the original look' },
+  { id: 'orbit', label: 'Orbit', hint: 'Night-side blue, sunlight on what is picked' },
+  { id: 'classic', label: 'Classic', hint: 'Graphite and ink, the earlier look' },
   { id: 'terminal', label: 'Terminal', hint: 'Monospace on black, amber cursor, square corners, no shadows' },
   { id: 'mission', label: 'Mission 1960s', hint: 'Navy and cream control console: chamfered panels, screws, nixie clock, lamp-lit keys, CRT scene' },
 ] as const;
 
 export type SkinId = (typeof SKINS)[number]['id'];
 
-export const DEFAULT_SKIN: SkinId = 'classic';
+export const DEFAULT_SKIN: SkinId = 'orbit';
 export const SKIN_KEY = 'eio.skin';
 export const SKIN_ATTR = 'data-skin';
 

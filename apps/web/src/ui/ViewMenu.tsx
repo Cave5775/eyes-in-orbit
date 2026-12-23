@@ -1,19 +1,18 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { PANEL_INFO, usePanels, type PanelId } from '../state/panels';
+import { PANELS, PANEL_IDS, placeOf } from '../lib/workspace';
+import { PANEL_INFO, usePanels } from '../state/panels';
 import { useStore } from '../state/store';
 import { useView } from '../state/view';
+import { useWorkspace } from '../state/workspace';
 import { useDismiss } from './hooks';
 import { MinorPlanetsControl } from './MinorPlanetsControl';
-
-/** Optional panels the menu lists under "Panels" (the colour legend is a scene setting, listed under "Scene"). */
-const PANEL_ROWS: readonly PanelId[] = ['board', 'observatories', 'ticker'];
 
 interface Row { key: string; label: string; hint: string; on: boolean; toggle(): void; extra?: ReactNode }
 
 /**
  * Top bar "View" menu: the quick show / hide toggles. "Scene" holds the display toggles (labels, highlight, scope, colour legend);
  * "Panels" shows and hides the optional panels. Set-and-forget choices live in Settings (SettingsMenu.tsx). Each choice is
- * remembered where it was before (state/view.ts, state/store.ts highlight, state/panels.ts). Closes on an outside click and on Esc.
+ * remembered where it was before (state/view.ts, state/store.ts highlight, state/panels.ts, state/workspace.ts). Closes on an outside click and on Esc.
  */
 export function ViewMenu() {
   const [open, setOpen] = useState(false);
@@ -21,6 +20,7 @@ export function ViewMenu() {
   const button = useRef<HTMLButtonElement>(null);
   const visible = usePanels((s) => s.visible);
   const togglePanel = usePanels((s) => s.togglePanel);
+  const ws = useWorkspace((s) => s.ws);
   const view = useView();
   const highlight = useStore((s) => s.highlight);
   const setHighlight = useStore((s) => s.setHighlight);
@@ -39,7 +39,10 @@ export function ViewMenu() {
     { key: 'scope', label: 'Draw everything', hint: 'Off: only what is near the camera focus, the selection and search matches', on: view.scopeAll, toggle: view.toggleScope },
     { key: 'legend', label: PANEL_INFO.legend.label, hint: PANEL_INFO.legend.hint, on: visible.legend, toggle: () => togglePanel('legend') },
   ];
-  const panels: Row[] = PANEL_ROWS.map((id) => ({ key: id, label: PANEL_INFO[id].label, hint: PANEL_INFO[id].hint, on: visible[id], toggle: () => togglePanel(id) }));
+  const panels: Row[] = [
+    ...PANEL_IDS.map((id) => ({ key: id, label: PANELS[id].label, hint: PANELS[id].hint, on: placeOf(ws, id) !== 'closed', toggle: () => useWorkspace.getState().togglePanel(id) })),
+    { key: 'ticker', label: PANEL_INFO.ticker.label, hint: PANEL_INFO.ticker.hint, on: visible.ticker, toggle: () => togglePanel('ticker') },
+  ];
 
   const group = (title: string, rows: Row[]) => (
     <fieldset className="menu-group">

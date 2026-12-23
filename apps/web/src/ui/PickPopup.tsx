@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { moveIndex, popupPlacement, wheelSteps } from '../lib/pick';
+import { useWorkspace } from '../state/workspace';
 
 export interface PickItem {
   id: string;
@@ -38,10 +39,13 @@ export function PickPopup({ items, more, x, y, onSelect, onClose, onHighlight }:
   const live = useRef({ items, index, rows, onSelect, onClose, onHighlight });
   live.current = { items, index, rows, onSelect, onClose, onHighlight };
 
-  // placed next to the cursor, flipped away from the scene edges once its size is known
+  // placed next to the cursor, flipped away from the edges of the uncovered part of the scene once its size is known
   useLayoutEffect(() => {
     const el = root.current, host = el?.offsetParent as HTMLElement | null;
-    if (el && host) setPos(popupPlacement(x, y, el.offsetWidth, el.offsetHeight, host.clientWidth, host.clientHeight));
+    if (!el || !host) return;
+    const r = useWorkspace.getState().open ?? { x: 0, y: 0, w: host.clientWidth, h: host.clientHeight };
+    const at = popupPlacement(x - r.x, y - r.y, el.offsetWidth, el.offsetHeight, r.w, r.h);
+    setPos({ left: r.x + at.left, top: r.y + at.top });
   }, [x, y, items.length, more]);
 
   useEffect(() => {

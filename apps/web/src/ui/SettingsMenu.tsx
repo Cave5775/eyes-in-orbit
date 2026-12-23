@@ -1,11 +1,12 @@
 import { useCallback, useRef, useState } from 'react';
 import { SKINS } from '../lib/skin';
 import { SKY_TRANSITIONS } from '../lib/sky-transition';
-import { useLayout } from '../state/layout';
+import { useBoot } from '../state/boot';
 import { usePlayerPrefs } from '../state/player';
 import { atDefaults, restoreDefaults } from '../state/settings';
 import { useSkin } from '../state/skin';
 import { useView } from '../state/view';
+import { atDefaultLayout, resetLayout, useWorkspace } from '../state/workspace';
 import { useDismiss } from './hooks';
 
 interface Row { key: string; label: string; hint: string; on: boolean; set(on: boolean): void }
@@ -42,7 +43,9 @@ function Panel() {
   const surfaceAuto = useView((s) => s.surfaceAuto);
   const smoothCamera = useView((s) => s.smoothCamera);
   const native = usePlayerPrefs((s) => s.nativeControls);
-  const sized = useLayout((s) => Object.keys(s.stored).length > 0);
+  const moved = useWorkspace((s) => s.ws) && !atDefaultLayout();
+  const makeWay = useWorkspace((s) => s.makeWay);
+  const boot = useBoot((s) => s.enabled);
   const skin = useSkin((s) => s.skin);
   const skyTransition = useView((s) => s.skyTransition);
   // the subscriptions above cover every store atDefaults reads
@@ -76,6 +79,7 @@ function Panel() {
       </fieldset>
       {group('Display', [
         { key: 'detail', label: 'Close-up Earth imagery', hint: 'Stream finer maps below about 2,600 km (uses more data)', on: detail, set: (on) => useView.getState().setDetail(on) },
+        { key: 'boot', label: 'Opening animation', hint: 'The start-up sequence. Any key or click skips it; reduced motion turns it off', on: boot, set: (on) => useBoot.getState().setEnabled(on) },
       ])}
       {group('Camera', [
         {
@@ -109,10 +113,15 @@ function Panel() {
       ])}
       <fieldset className="menu-group">
         <legend>Layout</legend>
+        <label className="menu-row">
+          <input type="checkbox" className="switch" checked={makeWay} onChange={(e) => useWorkspace.getState().setMakeWay(e.target.checked)} />
+          <span className="menu-name">Move the globe clear of windows</span>
+          <span className="menu-hint">A floating window pushes the view into the space it leaves free</span>
+        </label>
         <div className="menu-row settings-action">
-          <span className="menu-name">Panel sizes</span>
-          <span className="menu-hint">{sized ? 'Dragged sizes are remembered in this browser' : 'All panels are at their default size'}</span>
-          <button className="key" disabled={!sized} onClick={() => useLayout.getState().resetAll()}>Reset</button>
+          <span className="menu-name">Panel layout</span>
+          <span className="menu-hint">{moved ? 'Your arrangement is remembered in this browser' : 'Panels are where they start'}</span>
+          <button className="key" disabled={!moved} onClick={resetLayout}>Reset</button>
         </div>
       </fieldset>
       <div className="settings-foot">

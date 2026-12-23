@@ -5,9 +5,10 @@ import { runtime } from '../state/runtime';
 import { startSkyView } from '../state/sky-flow';
 import { useStore } from '../state/store';
 import { useView } from '../state/view';
+import { PanelHead } from './PanelHead';
 
 /**
- * Bottom-row panel listing the observatories (entities with the `observatory` attribute): site type, location, wavebands.
+ * Panel listing the observatories (entities with the `observatory` attribute): site type, location, wavebands.
  * A row selects the entity (`selectObject`); "Sky view" puts the camera at the selected one and changes the scene into an Aladin sky view (state/sky-flow.ts); "Look from here"
  * puts the main scene camera at it (first-person view, `SceneController.lookFrom`).
  */
@@ -29,11 +30,13 @@ export function ObservatoryPanel() {
 
   return (
     <section className="panel obs">
-      <div className="panel-head">
+      <PanelHead>
         <span>Observatories</span>
+        <span className="mono dim">{rows.length}</span>
+      </PanelHead>
+      <div className="obs-actions">
         <button className="key" disabled={!can} onClick={() => sel && startSkyView(sel.id)} title={why}>Sky view</button>
         <button className={here ? 'key on' : 'key'} disabled={!sel || here || busy} onClick={() => sel && runtime.camera?.lookFrom(sel.id)} title={whyLook}>Look from here</button>
-        <span className="mono dim">{rows.length}</span>
       </div>
       {rows.length === 0 ? (
         <div className="empty">No observatories loaded.</div>

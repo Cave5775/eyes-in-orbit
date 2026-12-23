@@ -26,6 +26,7 @@ import { skyCoversScene } from '../lib/sky-mode';
 import { clock, ensureInGraph, graph, runtime } from '../state/runtime';
 import { useStore } from '../state/store';
 import { useView } from '../state/view';
+import { PanelHead } from './PanelHead';
 import { VirtualList, type VirtualListHandle } from './VirtualList';
 
 const ROW_H = 28;
@@ -514,8 +515,8 @@ export function EntityBrowser() {
   };
 
   return (
-    <aside className="panel left" ref={panelRef}>
-      <div className="panel-head">
+    <aside className="panel objects" ref={panelRef}>
+      <PanelHead>
         <span>Objects</span>
         <select
           className="sort-select" value={sort} aria-label="Sort the list within each group" title="Sort the list within each group"
@@ -523,7 +524,7 @@ export function EntityBrowser() {
           {SORT_MODES.map((m) => <option key={m.id} value={m.id} title={m.hint}>{m.id === 'default' ? 'Sort' : m.label}</option>)}
         </select>
         <span className="mono dim">{(searching ? searchResults : rows).length.toLocaleString('en-US')}{query.terms.length || searching ? '' : ` / ${entities.size.toLocaleString('en-US')}`}</span>
-      </div>
+      </PanelHead>
       <div className="search">
         <div className="search-box" onClick={() => inputRef.current?.focus()}>
           {chips.map(chipView)}
